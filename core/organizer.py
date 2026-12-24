@@ -6,7 +6,7 @@ Provides:
     - Reversible Quarantine (moves duplicate copies into `_HMS_QUARANTINE_<ts>` + `restore_manifest.json`).
     - Latest-Only Sort/Copy into a target vault (per-item folder, preserve-relative, or flat).
     - Verified Permanent Delete (refuses to delete unless kept copy is re-verified by SHA-256).
-    - Atomic JSON / CSV / Markdown report exporters.
+    - Atomic JSON and CSV report exporters.
 
 Includes isolated `--selftest` driver using `tempfile.TemporaryDirectory()`.
 """
