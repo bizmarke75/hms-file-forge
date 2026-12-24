@@ -6,7 +6,9 @@ Provides:
     - Reversible Quarantine: instant atomic same-volume rename (or cross-volume SHA-256 verified
       copy + unlink) into `_HMS_QUARANTINE_<ts>` + `restore_manifest.json`.
     - Latest-Only Sort/Copy into a target vault (per-item folder, preserve-relative, or flat).
+    - Native Windows Recycle Bin (SHA-256 re-verified `SHFileOperationW` with `FOF_ALLOWUNDO`).
     - Verified Permanent Delete (refuses to delete unless kept copy is re-verified by SHA-256).
+    - Safe Post-Cleanup Empty Folder Pruner (never removes protected root folders).
     - Safe Zero-Byte File Cleanup (re-verifies 0-byte size immediately before quarantine/delete).
     - Atomic JSON and CSV report exporters.
 
@@ -16,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import ctypes
 import hashlib
 import io
 import json
@@ -27,7 +30,7 @@ import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 try:
     from core.scanner import full_sha256_file, human_size
@@ -72,6 +75,84 @@ def _same_volume(src: Path, dst_dir: Path) -> bool:
         return src.stat().st_dev == dst_dir.stat().st_dev
     except OSError:
         return False
+
+
+def send_to_recycle_bin(path: Path) -> None:
+    """Send an existing file to the Windows Recycle Bin via stdlib ctypes SHFileOperationW."""
+    if os.name != "nt":
+        raise RuntimeError("Windows Recycle Bin mode is only supported on Windows.")
+    resolved = str(path.resolve())
+    from ctypes import wintypes
+
+    class SHFILEOPSTRUCTW(ctypes.Structure):
+        _fields_ = [
+            ("hwnd", wintypes.HWND),
+            ("wFunc", wintypes.UINT),
+            ("pFrom", wintypes.LPCWSTR),
+            ("pTo", wintypes.LPCWSTR),
+            ("fFlags", ctypes.c_uint16),
+            ("fAnyOperationsAborted", wintypes.BOOL),
+            ("hNameMappings", ctypes.c_void_p),
+            ("lpszProgressTitle", wintypes.LPCWSTR),
+        ]
+
+    FO_DELETE = 3
+    FOF_SILENT = 0x0004
+    FOF_NOCONFIRMATION = 0x0010
+    FOF_ALLOWUNDO = 0x0040
+    FOF_NOERRORUI = 0x0400
+
+    op = SHFILEOPSTRUCTW()
+    op.hwnd = None
+    op.wFunc = FO_DELETE
+    op.pFrom = resolved + "\0\0"
+    op.pTo = None
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT
+
+    rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+    if rc != 0 or op.fAnyOperationsAborted:
+        raise OSError(f"SHFileOperationW failed (code={rc}, aborted={op.fAnyOperationsAborted}) for {resolved}")
+
+
+def prune_empty_dirs(
+    touched_dirs: Iterable[Path],
+    protected_roots: Optional[Sequence[str]] = None,
+) -> List[str]:
+    """Walk upward from touched_dirs removing empty folders without ever removing protected roots."""
+    protected: Set[str] = set()
+    for raw in protected_roots or []:
+        if raw and str(raw).strip():
+            try:
+                protected.add(os.path.normcase(os.path.abspath(str(raw))))
+            except OSError:
+                continue
+
+    pruned: List[str] = []
+    # Sort deepest paths first so child empty folders are removed before parents
+    candidates = sorted(
+        {d.resolve() for d in touched_dirs if d.exists() and d.is_dir()},
+        key=lambda p: len(p.parts),
+        reverse=True,
+    )
+    for start_dir in candidates:
+        cur = start_dir
+        while True:
+            norm = os.path.normcase(os.path.abspath(str(cur)))
+            if norm in protected:
+                break
+            if cur.parent == cur:
+                break  # Never touch drive/filesystem root
+            if cur.name.lower().startswith("_hms_quarantine_"):
+                break
+            try:
+                if any(cur.iterdir()):
+                    break
+                cur.rmdir()
+                pruned.append(str(cur))
+                cur = cur.parent
+            except OSError:
+                break
+    return pruned
 
 
 def atomic_copy_verified(
@@ -178,7 +259,7 @@ def preview_action(
             continue
         keeper = keepers[0]
 
-        if mode in ("quarantine", "delete_verified"):
+        if mode in ("quarantine", "delete_verified", "recycle_verified"):
             for d in dupes:
                 planned.append({
                     "group_id": grp["group_id"],
@@ -227,6 +308,8 @@ def execute_quarantine(
     groups: Sequence[dict],
     quarantine_base_dir: Path,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
+    prune_empty: bool = False,
+    protected_roots: Optional[Sequence[str]] = None,
 ) -> dict:
     """Safely move redundant duplicates in selected groups into a timestamped quarantine folder.
 
@@ -307,6 +390,11 @@ def execute_quarantine(
             logger.exception("Quarantine failed for %s", dup_path)
             errors.append(f"{dup_path}: {exc}")
 
+    pruned_dirs = (
+        prune_empty_dirs([Path(it["original_path"]).parent for it in moved], protected_roots)
+        if prune_empty and moved
+        else []
+    )
     manifest = {
         "created_at": datetime.now().isoformat(),
         "quarantine_dir": str(q_dir),
@@ -314,6 +402,7 @@ def execute_quarantine(
         "moved_count": len(moved),
         "freed_bytes": freed_bytes,
         "freed_human": human_size(freed_bytes),
+        "pruned_empty_dirs": pruned_dirs,
         "errors": errors,
         "items": moved,
     }
@@ -375,9 +464,86 @@ def restore_quarantine(manifest_path: Path) -> dict:
     return {"restored_count": restored, "errors": errors, "manifest_path": str(manifest_path)}
 
 
+def execute_recycle_verified(
+    groups: Sequence[dict],
+    progress_cb: Optional[Callable[[int, int, str], None]] = None,
+    prune_empty: bool = False,
+    protected_roots: Optional[Sequence[str]] = None,
+    _recycle_fn: Optional[Callable[[Path], None]] = None,
+) -> dict:
+    """Send redundant duplicates in selected groups to the Windows Recycle Bin after SHA-256 verification."""
+    recycler = _recycle_fn or send_to_recycle_bin
+    tasks: List[Tuple[str, Path, Path, int]] = []
+    for grp in groups:
+        if not grp.get("selected", True):
+            continue
+        files = grp.get("files", [])
+        keepers = [f for f in files if f.get("keep")]
+        if not keepers:
+            continue
+        keeper_path = Path(keepers[0]["path"])
+        for d in files:
+            if not d.get("keep"):
+                tasks.append((grp["group_id"], Path(d["path"]), keeper_path, int(d["size"])))
+
+    recycled: List[dict] = []
+    errors: List[str] = []
+    freed_bytes = 0
+    keeper_hash_cache: Dict[str, str] = {}
+
+    for idx, (gid, dup_path, keeper_path, sz) in enumerate(tasks, 1):
+        if progress_cb:
+            progress_cb(idx, len(tasks), str(dup_path))
+        try:
+            if not dup_path.exists():
+                continue
+            if dup_path.resolve() == keeper_path.resolve():
+                errors.append(f"Safety stop: dup path equals kept path ({dup_path})")
+                continue
+            if not keeper_path.exists() or keeper_path.stat().st_size <= 0:
+                errors.append(f"Safety stop: kept file missing/empty ({keeper_path})")
+                continue
+            k_key = str(keeper_path).lower()
+            if k_key not in keeper_hash_cache:
+                keeper_hash_cache[k_key] = full_sha256_file(keeper_path)
+            dup_hash = full_sha256_file(dup_path)
+            if dup_hash != keeper_hash_cache[k_key]:
+                errors.append(f"Safety stop: SHA-256 mismatch between {dup_path} and {keeper_path}")
+                continue
+            recycler(dup_path)
+            freed_bytes += sz
+            recycled.append({
+                "group_id": gid,
+                "deleted_path": str(dup_path),
+                "kept_reference": str(keeper_path),
+                "size": sz,
+                "sha256": dup_hash,
+            })
+        except Exception as exc:
+            logger.exception("Recycle failed for %s", dup_path)
+            errors.append(f"{dup_path}: {exc}")
+
+    pruned_dirs = (
+        prune_empty_dirs([Path(it["deleted_path"]).parent for it in recycled], protected_roots)
+        if prune_empty and recycled
+        else []
+    )
+    return {
+        "completed_at": datetime.now().isoformat(),
+        "recycled_count": len(recycled),
+        "freed_bytes": freed_bytes,
+        "freed_human": human_size(freed_bytes),
+        "pruned_empty_dirs": pruned_dirs,
+        "errors": errors,
+        "items": recycled,
+    }
+
+
 def execute_delete_verified(
     groups: Sequence[dict],
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
+    prune_empty: bool = False,
+    protected_roots: Optional[Sequence[str]] = None,
 ) -> dict:
     """Permanently delete redundant duplicates in selected groups ONLY after re-verifying kept SHA-256."""
     tasks: List[Tuple[str, Path, Path, int]] = []
@@ -430,11 +596,17 @@ def execute_delete_verified(
             logger.exception("Delete failed for %s", dup_path)
             errors.append(f"{dup_path}: {exc}")
 
+    pruned_dirs = (
+        prune_empty_dirs([Path(it["deleted_path"]).parent for it in deleted], protected_roots)
+        if prune_empty and deleted
+        else []
+    )
     return {
         "completed_at": datetime.now().isoformat(),
         "deleted_count": len(deleted),
         "freed_bytes": freed_bytes,
         "freed_human": human_size(freed_bytes),
+        "pruned_empty_dirs": pruned_dirs,
         "errors": errors,
         "items": deleted,
     }
@@ -680,10 +852,33 @@ def run_selftest() -> bool:
             assert s_res["processed_count"] == 1 and not s_res["errors"]
             assert (vault / "song" / "song.wav").exists()
 
-            # 5. Verified permanent delete
-            d_res = execute_delete_verified(groups)
+            # 5. Verified Recycle Bin (mocked recycler so real OS Recycle Bin is untouched) + Empty Dir Pruner
+            recycle_log: List[Path] = []
+            def _mock_recycle(p: Path) -> None:
+                recycle_log.append(p)
+                p.unlink()
+
+            rec_res = execute_recycle_verified(
+                groups,
+                prune_empty=True,
+                protected_roots=[str(root)],
+                _recycle_fn=_mock_recycle,
+            )
+            assert rec_res["recycled_count"] == 2 and len(recycle_log) == 2 and not rec_res["errors"]
+            assert src_a.exists() and not src_b.exists() and not src_c.exists()
+            assert len(rec_res["pruned_empty_dirs"]) == 2 and not (root / "b").exists() and not (root / "c").exists()
+            assert root.exists(), "Protected root must never be pruned"
+            assert unselected_b.exists()
+
+            # Recreate src_b & src_c to also test Verified Permanent Delete
+            (root / "b").mkdir(exist_ok=True)
+            (root / "c").mkdir(exist_ok=True)
+            src_b.write_bytes(payload)
+            src_c.write_bytes(payload)
+            d_res = execute_delete_verified(groups, prune_empty=True, protected_roots=[str(root)])
             assert d_res["deleted_count"] == 2 and not d_res["errors"]
             assert src_a.exists() and not src_b.exists() and not src_c.exists()
+            assert not (root / "b").exists() and not (root / "c").exists()
             assert unselected_b.exists()
 
             # 6. CSV + JSON atomic exports

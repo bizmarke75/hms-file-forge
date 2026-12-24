@@ -14,6 +14,7 @@ import argparse
 import hashlib
 import logging
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -312,6 +313,111 @@ def _select_keep_winner(
 
     for entry in files:
         entry.keep = entry.path == winner.path
+
+
+_VERSION_SUFFIX_RE = re.compile(
+    r"(?:\s*[\(\[]\s*(?:copy|\d+)\s*[\)\]]|\s*[-_ ]+\s*(?:copy|v\d+|rev\d+|final|master|mix\d*|draft\d*))+$",
+    re.IGNORECASE,
+)
+
+
+def _normalize_family_stem(filename: str) -> str:
+    """Normalize a filename stem by removing common version/copy suffixes for family triage."""
+    stem = Path(filename).stem.strip()
+    cleaned = _VERSION_SUFFIX_RE.sub("", stem).strip(" _-.")
+    cleaned = re.sub(r"\s+", " ", cleaned).lower()
+    return cleaned if len(cleaned) >= 3 else ""
+
+
+def _compute_duplicate_folders(all_files: List[FileEntry], groups: List[DuplicateGroup]) -> List[dict]:
+    """Identify directories where 100% of files are redundant duplicates with KEEP copies elsewhere."""
+    dir_total_files: Dict[str, int] = defaultdict(int)
+    for f in all_files:
+        dir_total_files[f.dir_path] += 1
+
+    dir_dupe_files: Dict[str, List[Tuple[FileEntry, str, str]]] = defaultdict(list)
+    for grp in groups:
+        keepers = [f for f in grp.files if f.keep]
+        if not keepers:
+            continue
+        keeper_dir = keepers[0].dir_path
+        for f in grp.files:
+            if not f.keep and os.path.normcase(f.dir_path) != os.path.normcase(keeper_dir):
+                dir_dupe_files[f.dir_path].append((f, keeper_dir, grp.group_id))
+
+    redundant_folders: List[dict] = []
+    for dpath, items in dir_dupe_files.items():
+        total_in_dir = dir_total_files.get(dpath, 0)
+        if total_in_dir <= 0 or len(items) < total_in_dir:
+            continue
+        reclaim = sum(it[0].size for it in items)
+        counterparts = sorted({it[1] for it in items})
+        gids = sorted({it[2] for it in items})
+        redundant_folders.append({
+            "folder_path": dpath,
+            "file_count": len(items),
+            "reclaimable_bytes": reclaim,
+            "reclaimable_human": human_size(reclaim),
+            "counterpart_dirs": counterparts[:5],
+            "group_ids": gids,
+        })
+
+    redundant_folders.sort(key=lambda x: (-x["reclaimable_bytes"], -x["file_count"], x["folder_path"].lower()))
+    return redundant_folders[:250]
+
+
+def _compute_version_families(all_files: List[FileEntry], groups: List[DuplicateGroup]) -> List[dict]:
+    """Group non-identical files sharing a normalized stem (e.g. .wav vs .mp3 or versioned copies)."""
+    exact_group_by_path: Dict[str, str] = {}
+    for grp in groups:
+        for f in grp.files:
+            exact_group_by_path[f.path] = grp.group_id
+
+    by_stem: Dict[str, List[FileEntry]] = defaultdict(list)
+    for f in all_files:
+        key = _normalize_family_stem(f.name)
+        if key:
+            by_stem[key].append(f)
+
+    families: List[dict] = []
+    for stem_key, items in by_stem.items():
+        if len(items) < 2:
+            continue
+        # Skip if all files in this stem are already exact duplicates in the same group
+        gids = {exact_group_by_path.get(f.path, f"unique:{f.path}") for f in items}
+        if len(gids) < 2:
+            continue
+        exts = sorted({f.ext or "(none)" for f in items})
+        # Only surface meaningful version/format families (multi-format OR suffix/size variants)
+        names_lower = {f.name.lower() for f in items}
+        sizes = {f.size for f in items}
+        if len(exts) == 1 and len(names_lower) == 1 and len(sizes) == 1:
+            continue
+        reason = "format_variants" if len(exts) > 1 else "version_variants"
+        items_sorted = sorted(items, key=lambda e: (-e.size, -e.mtime, e.path.lower()))
+        total_b = sum(e.size for e in items_sorted)
+        families.append({
+            "family_key": stem_key,
+            "reason": reason,
+            "extensions": exts,
+            "file_count": len(items_sorted),
+            "total_bytes": total_b,
+            "total_human": human_size(total_b),
+            "files": [
+                {
+                    "path": e.path,
+                    "name": e.name,
+                    "ext": e.ext,
+                    "size": e.size,
+                    "size_human": human_size(e.size),
+                    "mtime_iso": e.mtime_iso,
+                }
+                for e in items_sorted[:20]
+            ],
+        })
+
+    families.sort(key=lambda x: (-x["total_bytes"], -x["file_count"]))
+    return families[:200]
 
 
 def run_duplicate_scan(
@@ -645,6 +751,8 @@ def run_duplicate_scan(
         final_groups.sort(key=lambda g: (-g.wasted_bytes, -g.file_size))
         total_wasted = sum(g.wasted_bytes for g in final_groups)
         total_dup_files = sum(len(g.files) - 1 for g in final_groups)
+        duplicate_folders = _compute_duplicate_folders(all_files, final_groups)
+        version_families = _compute_version_families(all_files, final_groups)
 
         prog.stage = "complete"
         prog.percent = 100.0
@@ -667,6 +775,8 @@ def run_duplicate_scan(
                 "redundant_files": total_dup_files,
                 "reclaimable_bytes": total_wasted,
                 "reclaimable_human": human_size(total_wasted),
+                "duplicate_folders_count": len(duplicate_folders),
+                "version_families_count": len(version_families),
                 "zero_byte_count": len(zero_byte_files),
                 "excluded_dirs_skipped": len(excluded_dirs_skipped),
                 "hardlinks_skipped": hardlinks_skipped,
@@ -676,6 +786,8 @@ def run_duplicate_scan(
                 "missing_roots": missing_roots,
             },
             "groups": [asdict(g) for g in final_groups],
+            "duplicate_folders": duplicate_folders,
+            "version_families": version_families,
             "zero_byte_files": [asdict(z) for z in zero_byte_files],
             "excluded_dirs_skipped": sorted(excluded_dirs_skipped)[:500],
             "access_errors": access_errors[:200],
@@ -702,6 +814,7 @@ def run_selftest() -> bool:
             old_file = root / "backup" / "deep" / "track_old.wav"
             new_file = root / "music" / "track_latest.wav"
             unique_file = root / "music" / "unique.wav"
+            lossy_variant = root / "music" / "unique.mp3"
             excluded_dup = root / "MAME CHDs (merged)" / "track_excluded.wav"
             quarantined_dup = root / "_HMS_QUARANTINE_20261224_120000" / "track_q.wav"
             zero_file = root / "music" / "empty.wav"
@@ -710,6 +823,7 @@ def run_selftest() -> bool:
             old_file.write_bytes(payload_a)
             new_file.write_bytes(payload_a)
             unique_file.write_bytes(payload_b)
+            lossy_variant.write_bytes(b"ID3" + os.urandom(2048))
             excluded_dup.write_bytes(payload_a)
             quarantined_dup.write_bytes(payload_a)
             zero_file.write_bytes(b"")
@@ -738,6 +852,8 @@ def run_selftest() -> bool:
             assert not report["cancelled"], "Scan should not be cancelled"
             assert report["summary"]["excluded_dirs_skipped"] == 2, f"Expected 2 skipped dirs (excl + quarantine), got {report['summary']}"
             assert report["summary"]["duplicate_groups"] == 1, f"Expected 1 dup group, got {report['summary']}"
+            assert report["summary"]["duplicate_folders_count"] == 1, f"Expected 1 redundant folder (backup/deep): {report['duplicate_folders']}"
+            assert report["summary"]["version_families_count"] == 1, f"Expected 1 version family (unique.wav/mp3): {report['version_families']}"
             assert report["summary"]["zero_byte_count"] == 1, "Zero-byte file not detected"
             if hardlink_supported:
                 assert report["summary"]["hardlinks_skipped"] == 1, f"Hardlink was not deduplicated: {report['summary']}"

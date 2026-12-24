@@ -758,8 +758,8 @@
     /* ACTION PLANNER */
     .mode-grid {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 10px;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
       flex-shrink: 0;
     }
 
@@ -767,7 +767,7 @@
       background: var(--bg-panel);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      padding: 12px 14px;
+      padding: 10px 12px;
       cursor: pointer;
       transition: all 0.15s;
     }
@@ -778,8 +778,24 @@
       box-shadow: 0 0 0 1px rgba(245,158,11,0.25);
     }
 
-    .mode-card h4 { font-size: 13px; margin-bottom: 4px; display: flex; align-items: center; gap: 6px; }
-    .mode-card p { font-size: 11.5px; color: var(--text-secondary); }
+    .mode-card h4 { font-size: 12px; margin-bottom: 3px; display: flex; align-items: center; gap: 6px; }
+    .mode-card p { font-size: 11px; color: var(--text-secondary); }
+
+    /* MEDIA PREVIEW BAR */
+    .media-bar {
+      display: none;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 12px;
+      background: var(--bg-elevated);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      border-radius: var(--radius);
+      flex-shrink: 0;
+    }
+    .media-bar.open { display: flex; }
+    .media-bar img { max-height: 72px; max-width: 120px; border-radius: 6px; border: 1px solid var(--border-strong); object-fit: contain; background: #000; }
+    .media-bar audio { height: 32px; flex: 1; max-width: 420px; }
+    .media-meta { font-family: var(--mono); font-size: 11px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
 
     .action-controls {
       display: flex;
@@ -932,7 +948,7 @@
         <div>
           <div class="brand-title">
             HMS FILE FORGE
-            <span class="version-pill" id="versionPill">v1.1.0</span>
+            <span class="version-pill" id="versionPill">v1.2.0</span>
           </div>
           <div class="brand-sub">SHA-256 Duplicate Engine &amp; Vault Sorter</div>
         </div>
@@ -941,6 +957,7 @@
       <div class="drives-strip" id="drivesStrip"></div>
 
       <div class="top-actions">
+        <button class="btn btn-sm" id="btnLoadLast" style="display:none;" title="Reload last saved scan snapshot">Load Last Scan</button>
         <button class="btn btn-sm" id="btnExportJson" disabled>Export JSON</button>
         <button class="btn btn-sm" id="btnExportCsv" disabled>Export CSV</button>
         <button class="btn btn-sm" id="btnRefreshDrives">Refresh</button>
@@ -1084,6 +1101,8 @@
         <div class="tabs-bar">
           <div class="tabs-left">
             <button class="tab-btn active" data-tab="groups">Duplicate Groups <span class="tab-badge" id="tbGroups">0</span></button>
+            <button class="tab-btn" data-tab="folders">Duplicate Folders <span class="tab-badge" id="tbFolders">0</span></button>
+            <button class="tab-btn" data-tab="families">Version Families <span class="tab-badge" id="tbFamilies">0</span></button>
             <button class="tab-btn" data-tab="planner">Action Planner (Dry-Run)</button>
             <button class="tab-btn" data-tab="zero">Zero-Byte Files <span class="tab-badge" id="tbZero">0</span></button>
             <button class="tab-btn" data-tab="log">Activity Log <span class="tab-badge" id="tbLog">0</span></button>
@@ -1112,33 +1131,61 @@
           </div>
         </section>
 
+        <!-- TAB 1B: DUPLICATE FOLDERS -->
+        <section class="tab-pane" id="pane-folders">
+          <div class="scroll-pane" id="foldersContainer">
+            <div class="empty-state">
+              <h3>Whole-Folder Duplicate Detection</h3>
+              <p>Folders where <strong>100%</strong> of files already have verified <strong>KEEP</strong> copies elsewhere will appear here for one-click cleanup planning.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 1C: VERSION / FORMAT FAMILIES -->
+        <section class="tab-pane" id="pane-families">
+          <div class="scroll-pane" id="familiesContainer">
+            <div class="empty-state">
+              <h3>Version &amp; Format Family Triage</h3>
+              <p>Non-identical files sharing a base name—such as <code>Song.wav</code> vs <code>Song.mp3</code> or <code>Track (1).wav</code> vs <code>Track_v2.wav</code>—appear here for read-only review.</p>
+            </div>
+          </div>
+        </section>
+
         <!-- TAB 2: ACTION PLANNER -->
         <section class="tab-pane" id="pane-planner">
           <div class="mode-grid">
             <div class="mode-card active" data-mode="quarantine">
               <h4>Reversible Quarantine <span class="latest-tag">SAFEST</span></h4>
-              <p>Instant atomic same-volume move (or SHA-256 verified cross-drive copy) into <code>_HMS_QUARANTINE</code> with a one-click restore manifest.</p>
+              <p>Instant atomic same-volume move (or SHA-256 verified cross-drive copy) into <code>_HMS_QUARANTINE</code> with restore manifest.</p>
+            </div>
+            <div class="mode-card" data-mode="recycle_verified">
+              <h4>Windows Recycle Bin</h4>
+              <p>Re-verifies each kept copy's SHA-256, then sends redundant copies to the native Windows Recycle Bin.</p>
             </div>
             <div class="mode-card" data-mode="sort_latest">
               <h4>Sort Latest-Only to Vault</h4>
-              <p>Atomically copies &amp; SHA-256 verifies only the <strong>KEEP</strong> files from selected groups into a clean destination folder.</p>
+              <p>Atomically copies &amp; SHA-256 verifies only <strong>KEEP</strong> files from selected groups into a clean destination folder.</p>
             </div>
             <div class="mode-card" data-mode="delete_verified">
               <h4>Verified Permanent Delete</h4>
-              <p>Re-verifies every kept file's SHA-256 on disk before permanently deleting redundant duplicates to free space instantly.</p>
+              <p>Re-verifies every kept file's SHA-256 on disk before permanently deleting redundant duplicates.</p>
             </div>
           </div>
 
           <div class="action-controls">
-            <div id="targetDirWrap" style="display:flex; gap:6px; flex:1; min-width:260px;">
+            <div id="targetDirWrap" style="display:flex; gap:6px; flex:1; min-width:240px;">
               <input type="text" id="actionTargetInput" placeholder="Destination folder (e.g. H:\Downloads\_HMS_Quarantine)" />
               <button class="btn btn-sm" id="btnBrowseActionTarget">Browse</button>
             </div>
-            <select id="sortLayoutSelect" style="width:190px; display:none;">
+            <select id="sortLayoutSelect" style="width:185px; display:none;">
               <option value="per_item_folder">Layout: Own Folder / File</option>
               <option value="preserve_rel">Layout: Preserve Subfolders</option>
               <option value="flat_latest">Layout: Flat Latest Files</option>
             </select>
+            <label id="pruneEmptyWrap" style="display:inline-flex; align-items:center; gap:6px; font-size:11.5px; color:var(--text-secondary); cursor:pointer;" title="Remove empty subfolders left behind after cleanup (never deletes root folders)">
+              <input type="checkbox" id="chkPruneEmpty" />
+              Prune empty folders
+            </label>
             <button class="btn" id="btnDryRun" disabled>Build Dry-Run Preview</button>
             <button class="btn btn-emerald" id="btnExecuteAction" disabled>Execute Verified Action</button>
           </div>
@@ -1182,6 +1229,12 @@
         <!-- TAB 4: ACTIVITY LOG -->
         <section class="tab-pane" id="pane-log">
           <div class="scroll-pane" id="logContainer"></div>
+        </section>
+
+        <!-- INLINE AUDIO / IMAGE PREVIEW BAR -->
+        <section class="media-bar" id="mediaPreviewBar">
+          <div id="mediaPreviewContent" style="display:flex; align-items:center; gap:10px; flex:1; min-width:0;"></div>
+          <button class="btn btn-sm" id="btnClosePreview">Close</button>
         </section>
       </main>
     </div>
@@ -1248,8 +1301,42 @@
       el._t = setTimeout(() => { el.className = "toast"; }, 3400);
     }
 
+    const FORGE_TOKEN = (document.querySelector('meta[name="forge-token"]') || {}).content || "";
+    const AUDIO_PREVIEW_EXTS = new Set([".wav", ".mp3", ".flac", ".m4a", ".ogg", ".aac"]);
+    const IMAGE_PREVIEW_EXTS = new Set([".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"]);
+
+    function previewKind(path) {
+      const idx = String(path || "").lastIndexOf(".");
+      if (idx < 0) return null;
+      const ext = path.slice(idx).toLowerCase();
+      if (AUDIO_PREVIEW_EXTS.has(ext)) return "audio";
+      if (IMAGE_PREVIEW_EXTS.has(ext)) return "image";
+      return null;
+    }
+
+    function openMediaPreview(path) {
+      const kind = previewKind(path);
+      if (!kind) return;
+      const url = `/api/preview-media?path=${encodeURIComponent(path)}&token=${encodeURIComponent(FORGE_TOKEN)}`;
+      const name = path.split(/[\\/]/).pop() || path;
+      const box = $("mediaPreviewContent");
+      if (kind === "audio") {
+        box.innerHTML = `<span class="media-meta" title="${esc(path)}"><strong>AUDIO:</strong> ${esc(name)}</span><audio controls autoplay src="${esc(url)}"></audio>`;
+      } else {
+        box.innerHTML = `<img src="${esc(url)}" alt="${esc(name)}" /><span class="media-meta" title="${esc(path)}"><strong>IMAGE:</strong> ${esc(name)}</span>`;
+      }
+      $("mediaPreviewBar").classList.add("open");
+    }
+
+    function closeMediaPreview() {
+      $("mediaPreviewBar").classList.remove("open");
+      $("mediaPreviewContent").innerHTML = "";
+    }
+
     async function api(path, method = "GET", body = null) {
-      const opts = { method, headers: {} };
+      const headers = {};
+      if (FORGE_TOKEN) headers["X-Forge-Token"] = FORGE_TOKEN;
+      const opts = { method, headers };
       if (body !== null) {
         opts.headers["Content-Type"] = "application/json";
         opts.body = JSON.stringify(body);
@@ -1274,6 +1361,7 @@
             action_mode: state.actionMode,
             action_target_dir: $("actionTargetInput").value.trim(),
             sort_layout: $("sortLayoutSelect").value,
+            prune_empty: $("chkPruneEmpty").checked,
           });
         } catch (err) {
           // Ignore transient settings save errors
@@ -1296,6 +1384,7 @@
         $("prefKeepInput").value = s.preferred_keep_root || "";
         $("actionTargetInput").value = s.action_target_dir || "";
         $("sortLayoutSelect").value = s.sort_layout || "per_item_folder";
+        $("chkPruneEmpty").checked = !!s.prune_empty;
 
         document.querySelectorAll("#profileGroup .pill-btn").forEach((b) => {
           b.classList.toggle("active", b.dataset.profile === state.profile);
@@ -1311,10 +1400,11 @@
     }
 
     function setActionMode(mode, persist = true) {
-      state.actionMode = ["quarantine", "sort_latest", "delete_verified"].includes(mode) ? mode : "quarantine";
+      state.actionMode = ["quarantine", "recycle_verified", "sort_latest", "delete_verified"].includes(mode) ? mode : "quarantine";
       document.querySelectorAll(".mode-card").forEach((c) => c.classList.toggle("active", c.dataset.mode === state.actionMode));
-      $("targetDirWrap").style.display = state.actionMode === "delete_verified" ? "none" : "flex";
+      $("targetDirWrap").style.display = (state.actionMode === "delete_verified" || state.actionMode === "recycle_verified") ? "none" : "flex";
       $("sortLayoutSelect").style.display = state.actionMode === "sort_latest" ? "block" : "none";
+      $("pruneEmptyWrap").style.display = state.actionMode === "sort_latest" ? "none" : "inline-flex";
       state.preview = null;
       $("btnExecuteAction").disabled = true;
       if (persist) scheduleSaveSettings();
@@ -1458,6 +1548,8 @@
       const hl = Number(s.hardlinks_skipped || 0);
       $("kpiSkipped").textContent = `${Number(s.excluded_dirs_skipped || 0).toLocaleString()} dirs skipped${hl ? ` · ${hl} hardlinks` : ""}`;
       $("tbGroups").textContent = s.duplicate_groups || 0;
+      $("tbFolders").textContent = s.duplicate_folders_count || 0;
+      $("tbFamilies").textContent = s.version_families_count || 0;
       $("tbZero").textContent = s.zero_byte_count || 0;
 
       const hasGroups = (s.duplicate_groups || 0) > 0;
@@ -1496,6 +1588,10 @@
         const newestMtime = Math.max(...g.files.map((f) => f.mtime || 0));
         const rows = g.files.map((f) => {
           const isLatest = Math.abs((f.mtime || 0) - newestMtime) <= 2;
+          const pKind = previewKind(f.path);
+          const previewBtn = pKind
+            ? `<button class="btn btn-sm" data-preview-path="${esc(f.path)}">${pKind === "audio" ? "Play" : "View"}</button>`
+            : "";
           return `
             <div class="dup-row ${f.keep ? "is-keep" : ""}">
               <button class="status-pill ${f.keep ? "keep" : "dupe"}" data-keep-gid="${esc(g.group_id)}" data-keep-path="${esc(f.path)}" title="Click to mark this copy as KEEP">
@@ -1506,7 +1602,10 @@
                 ${esc(f.path)}
                 ${isLatest ? '<span class="latest-tag">LATEST</span>' : ""}
               </span>
-              <button class="btn btn-sm" data-open-path="${esc(f.path)}">Reveal</button>
+              <div style="display:flex; gap:5px;">
+                ${previewBtn}
+                <button class="btn btn-sm" data-open-path="${esc(f.path)}">Reveal</button>
+              </div>
             </div>
           `;
         }).join("");
@@ -1620,12 +1719,84 @@
       `;
     }
 
+    function renderDuplicateFolders() {
+      const list = (state.report && state.report.duplicate_folders) || [];
+      const container = $("foldersContainer");
+      if (!list.length) {
+        container.innerHTML = `<div class="empty-state"><h3>No 100% Redundant Folders Found</h3><p>None of the scanned subfolders consist entirely of duplicate files with KEEP copies elsewhere.</p></div>`;
+        return;
+      }
+      container.innerHTML = list.map((df) => `
+        <div class="dup-card">
+          <div class="dup-head">
+            <div class="dup-title">
+              <span class="fname" title="${esc(df.folder_path)}">${esc(df.folder_path)}</span>
+              <span class="latest-tag">${df.file_count} file(s) · 100% redundant</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span class="waste-badge">Reclaim ${esc(df.reclaimable_human)}</span>
+              <button class="btn btn-sm" data-open-path="${esc(df.folder_path)}">Open</button>
+              <button class="btn btn-sm btn-emerald" data-plan-folder="${esc(df.folder_path)}">Plan Cleanup</button>
+            </div>
+          </div>
+          <div style="padding:8px 14px; font-family:var(--mono); font-size:11px; color:var(--text-secondary);">
+            Kept copies live in: ${(df.counterpart_dirs || []).map(esc).join(" &middot; ")}
+          </div>
+        </div>
+      `).join("");
+    }
+
+    function renderVersionFamilies() {
+      const fams = (state.report && state.report.version_families) || [];
+      const container = $("familiesContainer");
+      if (!fams.length) {
+        container.innerHTML = `<div class="empty-state"><h3>No Version or Format Families Detected</h3><p>No non-identical files with matching base names (e.g. .wav/.mp3 or copy/version suffixes) were found.</p></div>`;
+        return;
+      }
+      container.innerHTML = fams.slice(0, 100).map((fam) => {
+        const tag = fam.reason === "format_variants" ? "FORMAT VARIANTS" : "VERSION VARIANTS";
+        const rows = (fam.files || []).map((f) => {
+          const pKind = previewKind(f.path);
+          const previewBtn = pKind
+            ? `<button class="btn btn-sm" data-preview-path="${esc(f.path)}">${pKind === "audio" ? "Play" : "View"}</button>`
+            : "";
+          return `
+            <div class="dup-row">
+              <span class="hash-badge">${esc((f.ext || "").toUpperCase() || "FILE")}</span>
+              <span class="row-time">${esc(f.size_human)} &middot; ${esc(f.mtime_iso.slice(0, 10))}</span>
+              <span class="row-path" title="${esc(f.path)}">${esc(f.path)}</span>
+              <div style="display:flex; gap:5px;">
+                ${previewBtn}
+                <button class="btn btn-sm" data-open-path="${esc(f.path)}">Reveal</button>
+              </div>
+            </div>
+          `;
+        }).join("");
+        return `
+          <div class="dup-card">
+            <div class="dup-head">
+              <div class="dup-title">
+                <span class="fname">${esc(fam.family_key)}</span>
+                <span class="latest-tag">${tag}</span>
+              </div>
+              <span style="font-family:var(--mono); font-size:11px; color:var(--text-secondary);">
+                ${fam.file_count} files &middot; ${esc(fam.total_human)} (${(fam.extensions || []).map(esc).join(", ")})
+              </span>
+            </div>
+            <div>${rows}</div>
+          </div>
+        `;
+      }).join("");
+    }
+
     async function fetchResults() {
       const data = await api("/api/results");
       if (data.ok && data.report) {
         state.report = data.report;
         renderSummary(data.report.summary);
         renderGroups();
+        renderDuplicateFolders();
+        renderVersionFamilies();
         renderZeroBytes();
       }
     }
@@ -1659,6 +1830,14 @@
         renderQuarantineHistory(s.quarantine_history || []);
         if (s.cache_stats) {
           $("cacheStatsMeta").textContent = `${Number(s.cache_stats.entries || 0).toLocaleString()} cached hashes (${s.cache_stats.size_human || "0.00 B"})`;
+        }
+        const snap = s.last_snapshot;
+        const btnSnap = $("btnLoadLast");
+        if (snap && snap.scanned_at) {
+          btnSnap.style.display = "inline-flex";
+          btnSnap.title = `Reload saved scan from ${String(snap.scanned_at).replace("T", " ").slice(0, 19)} (${snap.duplicate_groups} groups, ${snap.reclaimable_human})`;
+        } else {
+          btnSnap.style.display = "none";
         }
 
         const ap = s.action_progress || {};
@@ -1747,7 +1926,7 @@
       scheduleSaveSettings();
     };
 
-    ["customExtInput", "minSizeSelect", "chkFullSha", "chkUseCache", "prefKeepInput", "actionTargetInput", "sortLayoutSelect"].forEach((id) => {
+    ["customExtInput", "minSizeSelect", "chkFullSha", "chkUseCache", "prefKeepInput", "actionTargetInput", "sortLayoutSelect", "chkPruneEmpty"].forEach((id) => {
       $(id).addEventListener("change", scheduleSaveSettings);
     });
 
@@ -1838,6 +2017,11 @@
         if (res.ok) { await fetchResults(); state.preview = null; $("btnExecuteAction").disabled = true; }
         return;
       }
+      const previewBtn = e.target.closest("[data-preview-path]");
+      if (previewBtn) {
+        openMediaPreview(previewBtn.getAttribute("data-preview-path"));
+        return;
+      }
       const openBtn = e.target.closest("[data-open-path]");
       if (openBtn) {
         await api("/api/open-explorer", "POST", { path: openBtn.getAttribute("data-open-path") });
@@ -1863,9 +2047,73 @@
       card.onclick = () => setActionMode(card.dataset.mode, true);
     });
 
+    function switchTab(tabName) {
+      document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabName));
+      document.querySelectorAll(".tab-pane").forEach((p) => p.classList.toggle("active", p.id === `pane-${tabName}`));
+    }
+
+    $("foldersContainer").onclick = async (e) => {
+      const openBtn = e.target.closest("[data-open-path]");
+      if (openBtn) {
+        await api("/api/open-explorer", "POST", { path: openBtn.getAttribute("data-open-path") });
+        return;
+      }
+      const planBtn = e.target.closest("[data-plan-folder]");
+      if (planBtn) {
+        const fpath = planBtn.getAttribute("data-plan-folder");
+        const res = await api("/api/folder/select-only", "POST", { folder_path: fpath });
+        if (res.ok) {
+          await fetchResults();
+          $("chkPruneEmpty").checked = true;
+          scheduleSaveSettings();
+          switchTab("planner");
+          if (state.actionMode === "quarantine" && !$("actionTargetInput").value.trim() && state.roots[0]) {
+            $("actionTargetInput").value = `${state.roots[0].replace(/[\\/]+$/, "")}\\_HMS_Quarantine`;
+          }
+          $("btnDryRun").click();
+          toast(`Selected ${res.selected_groups} group(s) for folder cleanup.`);
+        }
+      }
+    };
+
+    $("familiesContainer").onclick = async (e) => {
+      const previewBtn = e.target.closest("[data-preview-path]");
+      if (previewBtn) { openMediaPreview(previewBtn.getAttribute("data-preview-path")); return; }
+      const openBtn = e.target.closest("[data-open-path]");
+      if (openBtn) await api("/api/open-explorer", "POST", { path: openBtn.getAttribute("data-open-path") });
+    };
+
+    $("btnClosePreview").onclick = () => closeMediaPreview();
+
+    $("btnLoadLast").onclick = async () => {
+      const res = await api("/api/scan/load-last", "POST", {});
+      if (res.ok) {
+        await fetchResults();
+        await pollStatus(false);
+        toast("Reloaded last saved scan snapshot.");
+      } else {
+        toast(res.error || "Could not load last scan.", true);
+      }
+    };
+
+    document.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        switchTab("groups");
+        $("searchGroups").focus();
+      } else if (e.key === "Escape") {
+        if ($("confirmModal").classList.contains("open")) {
+          $("confirmModal").classList.remove("open");
+          state.pendingConfirmAction = null;
+        } else if ($("mediaPreviewBar").classList.contains("open")) {
+          closeMediaPreview();
+        }
+      }
+    });
+
     $("btnDryRun").onclick = async () => {
       const target = $("actionTargetInput").value.trim();
-      if (state.actionMode !== "delete_verified" && !target) {
+      if (state.actionMode !== "delete_verified" && state.actionMode !== "recycle_verified" && !target) {
         toast("Pick a destination folder first.", true);
         return;
       }
@@ -1881,18 +2129,23 @@
       if (!state.preview) return;
       const modeLabel = {
         quarantine: "Reversible Quarantine",
+        recycle_verified: "Send to Windows Recycle Bin",
         sort_latest: "Atomic SHA-256 Sort Latest-Only",
         delete_verified: "VERIFIED PERMANENT DELETE",
       }[state.actionMode];
+      const pruneNote = ($("chkPruneEmpty").checked && state.actionMode !== "sort_latest")
+        ? " Empty subfolders left behind will also be pruned."
+        : "";
       openConfirmModal(
         `Confirm: ${modeLabel}`,
-        `About to process ${state.preview.op_count.toLocaleString()} file(s) totaling ${state.preview.total_human}. Every operation re-verifies SHA-256 before modifying any source file. Continue?`,
+        `About to process ${state.preview.op_count.toLocaleString()} file(s) totaling ${state.preview.total_human}. Every operation re-verifies SHA-256 before modifying any source file.${pruneNote} Continue?`,
         async () => {
           const res = await api("/api/action/execute", "POST", {
             mode: state.actionMode,
             target_dir: $("actionTargetInput").value.trim(),
             sort_layout: $("sortLayoutSelect").value,
             only_if_newer: true,
+            prune_empty: $("chkPruneEmpty").checked,
           });
           if (!res.ok) toast(res.error || "Execution failed to start.", true);
           else { state.actionRunning = true; pollStatus(false); }
@@ -1923,6 +2176,11 @@
     };
 
     $("restoreHistoryList").onclick = async (e) => {
+      const previewBtn = e.target.closest("[data-preview-path]");
+      if (previewBtn) {
+        openMediaPreview(previewBtn.getAttribute("data-preview-path"));
+        return;
+      }
       const openBtn = e.target.closest("[data-open-path]");
       if (openBtn) {
         await api("/api/open-explorer", "POST", { path: openBtn.getAttribute("data-open-path") });

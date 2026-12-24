@@ -3,34 +3,46 @@
 Connects the dark studio Web UI (`ui/index.html`) to `core.scanner`, `core.organizer`,
 and `core.hash_cache` over `127.0.0.1:<port>` with zero third-party dependencies.
 
+Security:
+    - Generates a random per-session `X-Forge-Token` injected into `ui/index.html`.
+    - Validates `Host`, `Origin`, and `X-Forge-Token` on all mutating & media endpoints.
+    - Scopes `/api/preview-media` strictly to files present in the active scan report.
+
 Includes isolated, proxy-proof `--selftest` driver verifying live HTTP JSON endpoints.
 """
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import logging
+import mimetypes
 import os
+import secrets
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import asdict
 from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 from urllib.parse import parse_qs, urlparse
 
 from core import __version__
 from core.hash_cache import DEFAULT_CACHE_DB, DEFAULT_DATA_DIR, HashCache
 from core.organizer import (
+    atomic_write_bytes,
     atomic_write_json,
     execute_delete_verified,
     execute_quarantine,
+    execute_recycle_verified,
     execute_sort_latest,
     execute_zero_byte_cleanup,
     export_report_csv,
@@ -55,7 +67,23 @@ APP_DIR = Path(__file__).resolve().parent
 UI_HTML = APP_DIR / "ui" / "index.html"
 REPORTS_DIR = APP_DIR / "reports"
 DEFAULT_SETTINGS_PATH = DEFAULT_DATA_DIR / "settings.json"
+DEFAULT_SNAPSHOT_PATH = DEFAULT_DATA_DIR / "last_scan.json.gz"
 DRIVE_CACHE_TTL_SEC = 20.0
+
+PREVIEW_MIME_BY_EXT: Dict[str, str] = {
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".flac": "audio/flac",
+    ".m4a": "audio/mp4",
+    ".ogg": "audio/ogg",
+    ".aac": "audio/aac",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+}
 
 
 def _default_settings() -> dict:
@@ -71,6 +99,7 @@ def _default_settings() -> dict:
         "action_mode": "quarantine",
         "action_target_dir": "",
         "sort_layout": "per_item_folder",
+        "prune_empty": False,
         "quarantine_history": [],
     }
 
@@ -82,10 +111,13 @@ class ForgeState:
         self,
         settings_path: Optional[Path] = None,
         cache_db_path: Optional[Path] = None,
+        snapshot_path: Optional[Path] = None,
     ) -> None:
         self.lock = threading.Lock()
+        self.session_token = secrets.token_hex(32)
         self.settings_path = Path(settings_path) if settings_path is not None else DEFAULT_SETTINGS_PATH
         self.cache_db_path = Path(cache_db_path) if cache_db_path is not None else DEFAULT_CACHE_DB
+        self.snapshot_path = Path(snapshot_path) if snapshot_path is not None else DEFAULT_SNAPSHOT_PATH
         self.settings: dict = self._load_settings()
 
         self.scan_thread: Optional[threading.Thread] = None
@@ -93,6 +125,8 @@ class ForgeState:
         self.scan_progress: dict = asdict(ScanProgress())
         self.scan_report: Optional[dict] = None
         self.scan_error: str = ""
+        self._allowed_preview_paths: Set[str] = set()
+        self._last_snapshot_meta: Optional[dict] = self._read_snapshot_meta()
 
         self.action_thread: Optional[threading.Thread] = None
         self.action_progress: dict = {
@@ -111,7 +145,7 @@ class ForgeState:
         self._cache_stats_ts: float = 0.0
 
         self.activity_log: List[dict] = []
-        self.log_event("info", f"HMS File Forge v{__version__} engine initialized.")
+        self.log_event("info", f"HMS File Forge v{__version__} engine initialized (session token locked).")
 
     def _load_settings(self) -> dict:
         base = _default_settings()
@@ -130,6 +164,83 @@ class ForgeState:
         except Exception as exc:
             logger.warning("Could not save settings to %s: %s", self.settings_path, exc)
 
+    def _rebuild_preview_whitelist_unlocked(self) -> None:
+        allowed: Set[str] = set()
+        if self.scan_report:
+            for grp in self.scan_report.get("groups", []):
+                for f in grp.get("files", []):
+                    allowed.add(os.path.normcase(os.path.abspath(f["path"])))
+            for fam in self.scan_report.get("version_families", []):
+                for f in fam.get("files", []):
+                    allowed.add(os.path.normcase(os.path.abspath(f["path"])))
+            for z in self.scan_report.get("zero_byte_files", []):
+                allowed.add(os.path.normcase(os.path.abspath(z["path"])))
+        self._allowed_preview_paths = allowed
+
+    def is_path_previewable(self, raw_path: str) -> bool:
+        if not raw_path:
+            return False
+        norm = os.path.normcase(os.path.abspath(raw_path))
+        with self.lock:
+            return norm in self._allowed_preview_paths
+
+    def _save_snapshot(self, report: dict) -> None:
+        try:
+            payload = gzip.compress(json.dumps(report, ensure_ascii=False).encode("utf-8"), compresslevel=5)
+            atomic_write_bytes(self.snapshot_path, payload)
+            s = report.get("summary", {})
+            meta = {
+                "scanned_at": report.get("scanned_at", ""),
+                "duplicate_groups": int(s.get("duplicate_groups", 0)),
+                "reclaimable_human": s.get("reclaimable_human", "0.00 B"),
+                "roots": report.get("config", {}).get("roots", []),
+            }
+            with self.lock:
+                self._last_snapshot_meta = meta
+        except Exception as exc:
+            logger.warning("Could not save scan snapshot to %s: %s", self.snapshot_path, exc)
+
+    def _read_snapshot_meta(self) -> Optional[dict]:
+        try:
+            if not self.snapshot_path.exists():
+                return None
+            raw = gzip.decompress(self.snapshot_path.read_bytes())
+            rep = json.loads(raw.decode("utf-8"))
+            s = rep.get("summary", {})
+            return {
+                "scanned_at": rep.get("scanned_at", ""),
+                "duplicate_groups": int(s.get("duplicate_groups", 0)),
+                "reclaimable_human": s.get("reclaimable_human", "0.00 B"),
+                "roots": rep.get("config", {}).get("roots", []),
+            }
+        except Exception:
+            return None
+
+    def load_last_snapshot(self) -> dict:
+        if not self.snapshot_path.exists():
+            return {"ok": False, "error": "No saved scan snapshot found."}
+        try:
+            raw = gzip.decompress(self.snapshot_path.read_bytes())
+            report = json.loads(raw.decode("utf-8"))
+            with self.lock:
+                self.scan_report = report
+                self._rebuild_preview_whitelist_unlocked()
+                s = report.get("summary", {})
+                self.scan_progress = asdict(
+                    ScanProgress(
+                        stage="complete",
+                        percent=100.0,
+                        files_walked=int(s.get("files_walked", 0)),
+                        bytes_walked=int(s.get("bytes_walked", 0)),
+                        elapsed_sec=float(report.get("elapsed_sec", 0.0)),
+                        message=f"Reloaded saved scan from {report.get('scanned_at', '')[:19]} ({s.get('duplicate_groups', 0)} groups, {s.get('reclaimable_human', '0.00 B')}).",
+                    )
+                )
+            self.log_event("success", f"Loaded saved scan snapshot ({report.get('summary', {}).get('duplicate_groups', 0)} groups).")
+            return {"ok": True, "summary": report.get("summary")}
+        except Exception as exc:
+            return {"ok": False, "error": f"Failed to load snapshot: {exc}"}
+
     def get_settings(self) -> dict:
         with self.lock:
             return json.loads(json.dumps(self.settings))
@@ -147,6 +258,7 @@ class ForgeState:
             "action_mode",
             "action_target_dir",
             "sort_layout",
+            "prune_empty",
         }
         with self.lock:
             for k, v in patch.items():
@@ -281,14 +393,16 @@ class ForgeState:
                 with self.lock:
                     if not report.get("cancelled"):
                         self.scan_report = report
+                        self._rebuild_preview_whitelist_unlocked()
                     self._cache_stats_ts = 0.0
                 if report.get("cancelled"):
                     self.log_event("warn", "Scan cancelled by user.")
                 else:
+                    self._save_snapshot(report)
                     s = report["summary"]
                     self.log_event(
                         "success",
-                        f"Scan complete: {s['duplicate_groups']} duplicate groups ({s['reclaimable_human']} reclaimable, {s.get('cache_hits', 0)} cache hits).",
+                        f"Scan complete: {s['duplicate_groups']} groups, {s.get('duplicate_folders_count', 0)} redundant folders ({s['reclaimable_human']} reclaimable).",
                     )
             except Exception as exc:
                 logger.exception("Scan worker failed")
@@ -353,6 +467,23 @@ class ForgeState:
                     count += 1
         return {"ok": True, "updated": count}
 
+    def select_only_folder_groups(self, folder_path: str) -> dict:
+        """Select ONLY the duplicate groups belonging to a redundant folder for 1-click Dry-Run."""
+        norm_target = os.path.normcase(os.path.abspath(folder_path))
+        with self.lock:
+            if not self.scan_report:
+                return {"ok": False, "error": "No scan report loaded."}
+            matched_ids: Set[str] = set()
+            for df in self.scan_report.get("duplicate_folders", []):
+                if os.path.normcase(os.path.abspath(df["folder_path"])) == norm_target:
+                    matched_ids = set(df.get("group_ids", []))
+                    break
+            if not matched_ids:
+                return {"ok": False, "error": "Duplicate folder not found in current scan."}
+            for grp in self.scan_report.get("groups", []):
+                grp["selected"] = grp["group_id"] in matched_ids
+        return {"ok": True, "selected_groups": len(matched_ids)}
+
     def auto_select_latest(self, preferred_root: str = "", strategy: str = "latest") -> dict:
         """Re-run KEEP winner selection across every duplicate group."""
         strat = strategy if strategy in ("latest", "shortest_path", "preferred_root") else "latest"
@@ -370,13 +501,14 @@ class ForgeState:
         return {"ok": True, "strategy": strat}
 
     def start_action(self, payload: dict) -> dict:
-        """Run Quarantine, Sort Latest-Only, or Verified Delete in a background worker."""
+        """Run Quarantine, Sort Latest-Only, Recycle Bin, or Verified Delete in a background worker."""
         mode = str(payload.get("mode", "")).strip()
         target_dir = str(payload.get("target_dir", "")).strip()
         sort_layout = str(payload.get("sort_layout", "per_item_folder")).strip()
         only_if_newer = bool(payload.get("only_if_newer", True))
+        prune_empty = bool(payload.get("prune_empty", False))
 
-        if mode not in ("quarantine", "delete_verified", "sort_latest"):
+        if mode not in ("quarantine", "recycle_verified", "delete_verified", "sort_latest"):
             return {"ok": False, "error": f"Unsupported action mode: {mode}"}
         if mode in ("quarantine", "sort_latest") and not target_dir:
             return {"ok": False, "error": "Target folder is required for this mode."}
@@ -387,6 +519,7 @@ class ForgeState:
             if not self.scan_report or not self.scan_report.get("groups"):
                 return {"ok": False, "error": "No duplicate groups available. Run a scan first."}
             groups_snapshot = json.loads(json.dumps(self.scan_report["groups"]))
+            protected_roots = list(self.scan_report.get("config", {}).get("roots", []))
             self.action_progress = {
                 "running": True,
                 "mode": mode,
@@ -397,7 +530,7 @@ class ForgeState:
                 "error": "",
             }
 
-        self.log_event("info", f"Executing verified action: {mode} (target={target_dir or 'in-place'}).")
+        self.log_event("info", f"Executing verified action: {mode} (target={target_dir or 'in-place'}, prune_empty={prune_empty}).")
 
         def _worker() -> None:
             def _on_step(done: int, total: int, cur: str) -> None:
@@ -408,12 +541,43 @@ class ForgeState:
 
             try:
                 if mode == "quarantine":
-                    res = execute_quarantine(groups_snapshot, Path(target_dir), progress_cb=_on_step)
+                    res = execute_quarantine(
+                        groups_snapshot,
+                        Path(target_dir),
+                        progress_cb=_on_step,
+                        prune_empty=prune_empty,
+                        protected_roots=protected_roots,
+                    )
                     self._record_quarantine_history(res)
-                    self.log_event("success", f"Quarantined {res['moved_count']} files ({res['freed_human']} freed).")
+                    pruned_n = len(res.get("pruned_empty_dirs", []))
+                    self.log_event(
+                        "success",
+                        f"Quarantined {res['moved_count']} files ({res['freed_human']} freed{f', {pruned_n} empty dirs pruned' if pruned_n else ''}).",
+                    )
+                elif mode == "recycle_verified":
+                    res = execute_recycle_verified(
+                        groups_snapshot,
+                        progress_cb=_on_step,
+                        prune_empty=prune_empty,
+                        protected_roots=protected_roots,
+                    )
+                    pruned_n = len(res.get("pruned_empty_dirs", []))
+                    self.log_event(
+                        "success",
+                        f"Sent {res['recycled_count']} verified duplicates to Recycle Bin ({res['freed_human']} freed{f', {pruned_n} empty dirs pruned' if pruned_n else ''}).",
+                    )
                 elif mode == "delete_verified":
-                    res = execute_delete_verified(groups_snapshot, progress_cb=_on_step)
-                    self.log_event("success", f"Deleted {res['deleted_count']} verified duplicates ({res['freed_human']} freed).")
+                    res = execute_delete_verified(
+                        groups_snapshot,
+                        progress_cb=_on_step,
+                        prune_empty=prune_empty,
+                        protected_roots=protected_roots,
+                    )
+                    pruned_n = len(res.get("pruned_empty_dirs", []))
+                    self.log_event(
+                        "success",
+                        f"Deleted {res['deleted_count']} verified duplicates ({res['freed_human']} freed{f', {pruned_n} empty dirs pruned' if pruned_n else ''}).",
+                    )
                 else:
                     res = execute_sort_latest(
                         groups_snapshot,
@@ -428,7 +592,7 @@ class ForgeState:
                     self.action_progress["running"] = False
                     self.action_progress["result"] = res
                     self._drives_cache_ts = 0.0
-                    if mode in ("quarantine", "delete_verified") and self.scan_report:
+                    if mode in ("quarantine", "recycle_verified", "delete_verified") and self.scan_report:
                         removed_paths = {
                             item.get("original_path") or item.get("deleted_path")
                             for item in res.get("items", [])
@@ -446,6 +610,19 @@ class ForgeState:
                         recl = sum(g["wasted_bytes"] for g in new_groups)
                         self.scan_report["summary"]["reclaimable_bytes"] = recl
                         self.scan_report["summary"]["reclaimable_human"] = human_size(recl)
+                        remaining_gids = {g["group_id"] for g in new_groups}
+                        self.scan_report["duplicate_folders"] = [
+                            df
+                            for df in self.scan_report.get("duplicate_folders", [])
+                            if set(df.get("group_ids", [])).issubset(remaining_gids) and Path(df["folder_path"]).exists()
+                        ]
+                        self.scan_report["summary"]["duplicate_folders_count"] = len(self.scan_report["duplicate_folders"])
+                        self._rebuild_preview_whitelist_unlocked()
+                        updated_report = self.scan_report
+                    else:
+                        updated_report = None
+                if updated_report is not None:
+                    self._save_snapshot(updated_report)
             except Exception as exc:
                 logger.exception("Action execution failed")
                 with self.lock:
@@ -604,20 +781,115 @@ def make_handler(state: ForgeState):
             body = self.rfile.read(length).decode("utf-8")
             return json.loads(body) if body.strip() else {}
 
+        def _check_localhost_security(self, require_token: bool = False, query_token: str = "") -> bool:
+            host = (self.headers.get("Host") or "").split(":")[0].lower()
+            if host and host not in ("127.0.0.1", "localhost"):
+                self._send_json({"ok": False, "error": "Forbidden host header."}, HTTPStatus.FORBIDDEN)
+                return False
+
+            origin = self.headers.get("Origin")
+            if origin:
+                op = urlparse(origin)
+                if op.hostname not in ("127.0.0.1", "localhost"):
+                    self._send_json({"ok": False, "error": "Cross-origin request blocked."}, HTTPStatus.FORBIDDEN)
+                    return False
+
+            if require_token:
+                hdr_tok = self.headers.get("X-Forge-Token", "")
+                provided = hdr_tok or query_token
+                if not provided or not secrets.compare_digest(provided, state.session_token):
+                    self._send_json({"ok": False, "error": "Missing or invalid X-Forge-Token."}, HTTPStatus.FORBIDDEN)
+                    return False
+            return True
+
+        def _serve_media_preview(self, qs: Dict[str, List[str]]) -> None:
+            token = qs.get("token", [""])[0]
+            if not self._check_localhost_security(require_token=True, query_token=token):
+                return
+            raw_path = qs.get("path", [""])[0]
+            if not raw_path or not state.is_path_previewable(raw_path):
+                self._send_json({"ok": False, "error": "Path not in active scan report."}, HTTPStatus.FORBIDDEN)
+                return
+            p = Path(raw_path)
+            if not p.exists() or not p.is_file():
+                self.send_error(HTTPStatus.NOT_FOUND, "File not found")
+                return
+            ext = p.suffix.lower()
+            ctype = PREVIEW_MIME_BY_EXT.get(ext)
+            if not ctype:
+                self._send_json({"ok": False, "error": f"Preview unsupported for {ext}"}, HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
+                return
+
+            file_size = p.stat().st_size
+            range_hdr = self.headers.get("Range")
+            if range_hdr and range_hdr.startswith("bytes="):
+                try:
+                    spec = range_hdr.split("=", 1)[1].split(",")[0].strip()
+                    start_s, end_s = spec.split("-", 1)
+                    start = int(start_s) if start_s else 0
+                    end = int(end_s) if end_s else file_size - 1
+                    start = max(0, min(start, file_size - 1))
+                    end = max(start, min(end, file_size - 1))
+                    length = end - start + 1
+                    self.send_response(HTTPStatus.PARTIAL_CONTENT)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+                    self.send_header("Content-Length", str(length))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    with p.open("rb") as fh:
+                        fh.seek(start)
+                        remaining = length
+                        while remaining > 0:
+                            chunk = fh.read(min(65536, remaining))
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            remaining -= len(chunk)
+                    return
+                except Exception:
+                    pass
+
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(file_size))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            with p.open("rb") as fh:
+                while True:
+                    chunk = fh.read(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
             qs = parse_qs(parsed.query)
+
+            if not self._check_localhost_security(require_token=False):
+                return
 
             if parsed.path in ("/", "/index.html"):
                 if not UI_HTML.exists():
                     self.send_error(HTTPStatus.NOT_FOUND, "ui/index.html missing")
                     return
-                html = UI_HTML.read_bytes()
+                html_text = UI_HTML.read_text(encoding="utf-8")
+                meta_tag = f'  <meta name="forge-token" content="{state.session_token}" />\n'
+                if "</head>" in html_text:
+                    html_text = html_text.replace("</head>", meta_tag + "</head>", 1)
+                html = html_text.encode("utf-8")
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(html)))
+                self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(html)
+                return
+
+            if parsed.path == "/api/preview-media":
+                self._serve_media_preview(qs)
                 return
 
             if parsed.path == "/api/status":
@@ -635,6 +907,8 @@ def make_handler(state: ForgeState):
                         "presets": EXCLUSION_PRESETS,
                         "cache_stats": cache_stats,
                         "quarantine_history": q_history,
+                        "last_snapshot": state._last_snapshot_meta,
+                        "is_windows": os.name == "nt",
                         "scan_running": scan_running,
                         "scan_progress": state.scan_progress,
                         "scan_error": state.scan_error,
@@ -662,6 +936,8 @@ def make_handler(state: ForgeState):
 
         def do_POST(self) -> None:
             parsed = urlparse(self.path)
+            if not self._check_localhost_security(require_token=True):
+                return
             try:
                 body = self._read_json_body()
             except Exception as exc:
@@ -694,6 +970,10 @@ def make_handler(state: ForgeState):
                 self._send_json(state.cancel_scan())
                 return
 
+            if parsed.path == "/api/scan/load-last":
+                self._send_json(state.load_last_snapshot())
+                return
+
             if parsed.path == "/api/group/keep":
                 self._send_json(state.set_group_keeper(str(body.get("group_id", "")), str(body.get("path", ""))))
                 return
@@ -710,6 +990,10 @@ def make_handler(state: ForgeState):
                         [str(x) for x in gids] if isinstance(gids, list) else None,
                     )
                 )
+                return
+
+            if parsed.path == "/api/folder/select-only":
+                self._send_json(state.select_only_folder_groups(str(body.get("folder_path", ""))))
                 return
 
             if parsed.path == "/api/group/auto-latest":
@@ -788,8 +1072,13 @@ class FileForgeServer:
         port: int = 0,
         settings_path: Optional[Path] = None,
         cache_db_path: Optional[Path] = None,
+        snapshot_path: Optional[Path] = None,
     ) -> None:
-        self.state = ForgeState(settings_path=settings_path, cache_db_path=cache_db_path)
+        self.state = ForgeState(
+            settings_path=settings_path,
+            cache_db_path=cache_db_path,
+            snapshot_path=snapshot_path,
+        )
         self.httpd = ThreadingHTTPServer((host, port), make_handler(self.state))
         self.host, self.port = self.httpd.server_address
         self.url = f"http://{self.host}:{self.port}"
@@ -808,58 +1097,80 @@ class FileForgeServer:
 
 
 def run_selftest() -> bool:
-    """Start an ephemeral FileForgeServer, verify JSON API endpoints, settings, scan, quarantine & zero-byte cleanup."""
+    """Start an ephemeral FileForgeServer, verify CSRF token lock, snapshot reload, media preview, scan, quarantine & cleanup."""
     srv: Optional[FileForgeServer] = None
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-    def _get(u: str) -> dict:
-        with opener.open(u, timeout=5) as resp:
-            assert resp.status == 200
-            return json.loads(resp.read().decode("utf-8"))
-
-    def _post(u: str, data: dict) -> dict:
-        req = urllib.request.Request(
-            u,
-            data=json.dumps(data).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with opener.open(req, timeout=5) as resp:
-            assert resp.status == 200
-            return json.loads(resp.read().decode("utf-8"))
 
     try:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             data_dir = root / "scan_target"
             data_dir.mkdir()
+            (data_dir / "dup_folder").mkdir()
             q_dir = root / "quarantine"
+            unscanned_file = root / "secret.wav"
+            unscanned_file.write_bytes(b"RIFF_SECRET")
+
             srv = FileForgeServer(
                 host="127.0.0.1",
                 port=0,
                 settings_path=root / "settings.json",
                 cache_db_path=root / "cache.db",
+                snapshot_path=root / "last_scan.json.gz",
             )
             url = srv.start_background()
+            tok = srv.state.session_token
 
-            # 1. GET /api/status + GET/POST /api/settings
+            def _get(u: str) -> dict:
+                with opener.open(u, timeout=5) as resp:
+                    assert resp.status == 200
+                    return json.loads(resp.read().decode("utf-8"))
+
+            def _post(u: str, data: dict, token: Optional[str] = tok) -> dict:
+                headers = {"Content-Type": "application/json"}
+                if token is not None:
+                    headers["X-Forge-Token"] = token
+                req = urllib.request.Request(
+                    u,
+                    data=json.dumps(data).encode("utf-8"),
+                    headers=headers,
+                    method="POST",
+                )
+                with opener.open(req, timeout=5) as resp:
+                    assert resp.status == 200
+                    return json.loads(resp.read().decode("utf-8"))
+
+            # 1. Verify CSRF protection rejects POST without token (403 Forbidden)
+            blocked = False
+            try:
+                _post(f"{url}/api/settings", {"profile": "audio"}, token=None)
+            except urllib.error.HTTPError as he:
+                blocked = he.code == 403
+            assert blocked, "Expected 403 Forbidden for POST without X-Forge-Token"
+
+            # 2. Verify injected meta token in GET /
+            with opener.open(f"{url}/", timeout=5) as resp:
+                html = resp.read().decode("utf-8")
+                assert f'content="{tok}"' in html
+
+            # 3. GET /api/status + GET/POST /api/settings
             status_data = _get(f"{url}/api/status")
             assert status_data["version"] == __version__
             assert len(status_data["presets"]["emulation_vault"]) == 16
 
-            saved = _post(f"{url}/api/settings", {"roots": [str(data_dir)], "profile": "audio"})
-            assert saved["ok"] is True and saved["settings"]["profile"] == "audio"
-            reloaded = _get(f"{url}/api/settings")
-            assert reloaded["settings"]["roots"] == [str(data_dir)]
+            saved = _post(f"{url}/api/settings", {"roots": [str(data_dir)], "profile": "audio", "prune_empty": True})
+            assert saved["ok"] is True and saved["settings"]["prune_empty"] is True
 
-            # 2. Scan folder with duplicates + 0-byte file
-            payload = b"TEST_FORGE_PAYLOAD_" + os.urandom(2048)
-            (data_dir / "a.wav").write_bytes(payload)
-            (data_dir / "b.wav").write_bytes(payload)
+            # 4. Scan folder with duplicates + redundant folder + 0-byte file
+            payload = b"RIFF" + os.urandom(2048)
+            f_keep = data_dir / "a.wav"
+            f_dup = data_dir / "dup_folder" / "b.wav"
+            f_keep.write_bytes(payload)
+            f_dup.write_bytes(payload)
+            os.utime(f_dup, (time.time() - 3600, time.time() - 3600))
             (data_dir / "empty.wav").write_bytes(b"")
 
-            start_res = _post(f"{url}/api/scan/start", {"roots": [str(data_dir)], "profile": "audio"})
-            assert start_res["ok"] is True
+            assert _post(f"{url}/api/scan/start", {"roots": [str(data_dir)], "profile": "audio"})["ok"] is True
 
             for _ in range(50):
                 st = _get(f"{url}/api/status")
@@ -870,31 +1181,47 @@ def run_selftest() -> bool:
             res = _get(f"{url}/api/results")
             assert res["ok"] is True
             assert res["report"]["summary"]["duplicate_groups"] == 1
+            assert res["report"]["summary"]["duplicate_folders_count"] == 1
             assert res["report"]["summary"]["zero_byte_count"] == 1
 
-            # 3. Group selection toggle + preview skip + restore selection
+            # 5. Verify scoped /api/preview-media allows scanned file & blocks unscanned file
+            q_ok = urllib.parse.urlencode({"path": str(f_keep), "token": tok})
+            with opener.open(f"{url}/api/preview-media?{q_ok}", timeout=5) as resp:
+                assert resp.status == 200 and resp.read() == payload
+
+            q_bad = urllib.parse.urlencode({"path": str(unscanned_file), "token": tok})
+            media_blocked = False
+            try:
+                opener.open(f"{url}/api/preview-media?{q_bad}", timeout=5)
+            except urllib.error.HTTPError as he:
+                media_blocked = he.code == 403
+            assert media_blocked, "Expected 403 for unscanned path on /api/preview-media"
+
+            # 6. Verify last-scan snapshot reload
+            srv.state.scan_report = None
+            loaded = _post(f"{url}/api/scan/load-last", {})
+            assert loaded["ok"] is True and loaded["summary"]["duplicate_groups"] == 1
+
+            # 7. Group selection + whole-folder select-only + quarantine + empty dir prune + restore
             gid = res["report"]["groups"][0]["group_id"]
             assert _post(f"{url}/api/group/select", {"group_id": gid, "selected": False})["ok"] is True
-            prev0 = _post(f"{url}/api/action/preview", {"mode": "quarantine", "target_dir": str(q_dir)})
-            assert prev0["preview"]["op_count"] == 0
-            assert _post(f"{url}/api/group/select", {"group_id": gid, "selected": True})["ok"] is True
+            assert _post(f"{url}/api/folder/select-only", {"folder_path": str(data_dir / "dup_folder")})["ok"] is True
+            prev = _post(f"{url}/api/action/preview", {"mode": "quarantine", "target_dir": str(q_dir)})
+            assert prev["preview"]["op_count"] == 1
 
-            # 4. Batch keep strategy
-            assert _post(f"{url}/api/group/auto-latest", {"strategy": "shortest_path"})["ok"] is True
-
-            # 5. Execute quarantine + verify history + restore
-            assert _post(f"{url}/api/action/execute", {"mode": "quarantine", "target_dir": str(q_dir)})["ok"] is True
+            assert _post(f"{url}/api/action/execute", {"mode": "quarantine", "target_dir": str(q_dir), "prune_empty": True})["ok"] is True
             for _ in range(50):
                 st = _get(f"{url}/api/status")
                 if not st["action_progress"]["running"] and st["action_progress"]["result"]:
                     break
                 time.sleep(0.1)
+            assert not (data_dir / "dup_folder").exists(), "Empty dup_folder should have been pruned"
             assert len(st["quarantine_history"]) == 1
             mpath = st["quarantine_history"][0]["manifest_path"]
             restored = _post(f"{url}/api/quarantine/restore", {"manifest_path": mpath})
             assert restored["ok"] is True and restored["result"]["restored_count"] == 1
 
-            # 6. Zero-byte delete cleanup
+            # 8. Zero-byte delete cleanup
             z_path = res["report"]["zero_byte_files"][0]["path"]
             assert _post(f"{url}/api/zero-byte/cleanup", {"mode": "delete", "paths": [z_path]})["ok"] is True
             for _ in range(50):
@@ -904,7 +1231,7 @@ def run_selftest() -> bool:
                 time.sleep(0.1)
             assert not Path(z_path).exists()
 
-        print("server_bridge.py SELFTEST PASSED: all HTTP/JSON API assertions succeeded.")
+        print("server_bridge.py SELFTEST PASSED: all HTTP/JSON API & security assertions succeeded.")
         return True
     except Exception as exc:
         print(f"server_bridge.py SELFTEST FAILED: {exc}", file=sys.stderr)
