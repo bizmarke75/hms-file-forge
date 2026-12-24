@@ -3,9 +3,11 @@
 Provides:
     - Atomic JSON/text/binary file writes (sibling temp -> fsync -> non-zero check -> os.replace).
     - Atomic SHA-256 verified file copy with timestamp preservation and `only_if_newer` gating.
-    - Reversible Quarantine (moves duplicate copies into `_HMS_QUARANTINE_<ts>` + `restore_manifest.json`).
+    - Reversible Quarantine: instant atomic same-volume rename (or cross-volume SHA-256 verified
+      copy + unlink) into `_HMS_QUARANTINE_<ts>` + `restore_manifest.json`.
     - Latest-Only Sort/Copy into a target vault (per-item folder, preserve-relative, or flat).
     - Verified Permanent Delete (refuses to delete unless kept copy is re-verified by SHA-256).
+    - Safe Zero-Byte File Cleanup (re-verifies 0-byte size immediately before quarantine/delete).
     - Atomic JSON and CSV report exporters.
 
 Includes isolated `--selftest` driver using `tempfile.TemporaryDirectory()`.
@@ -23,7 +25,6 @@ import re
 import shutil
 import sys
 import tempfile
-import time
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
@@ -65,24 +66,21 @@ def atomic_write_json(target: Path, payload: dict) -> None:
     atomic_write_bytes(target, raw)
 
 
+def _same_volume(src: Path, dst_dir: Path) -> bool:
+    """Return True if src and dst_dir reside on the exact same filesystem volume/device."""
+    try:
+        return src.stat().st_dev == dst_dir.stat().st_dev
+    except OSError:
+        return False
+
+
 def atomic_copy_verified(
     src: Path,
     dst: Path,
     only_if_newer: bool = True,
     chunk_size: int = 4 * 1024 * 1024,
 ) -> Tuple[str, str]:
-    """Copy src to dst atomically with full SHA-256 verification and zero-byte protection.
-
-    Parameters:
-        src: Source path (must exist and be > 0 bytes).
-        dst: Destination path.
-        only_if_newer: Skip overwriting dst if dst already exists with mtime >= src mtime - 2s.
-        chunk_size: Streaming buffer size in bytes.
-
-    Returns:
-        Tuple of (status, sha256_hex) where status is one of:
-        `copied`, `updated_newer`, `skipped_identical`, `skipped_dst_newer`, `skipped_same_path`.
-    """
+    """Copy src to dst atomically with full SHA-256 verification and zero-byte protection."""
     if not src.exists() or not src.is_file():
         raise FileNotFoundError(f"Source file missing: {src}")
     src_stat = src.stat()
@@ -162,22 +160,16 @@ def preview_action(
     target_dir: str = "",
     sort_layout: str = "per_item_folder",
 ) -> dict:
-    """Build a dry-run preview of planned operations before modifying any file.
-
-    Parameters:
-        groups: Duplicate group dicts from `run_duplicate_scan`.
-        mode: One of `quarantine`, `delete_verified`, `sort_latest`.
-        target_dir: Destination folder for `quarantine` or `sort_latest`.
-        sort_layout: For `sort_latest`: `per_item_folder`, `preserve_rel`, or `flat_latest`.
-
-    Returns:
-        Summary + operation list suitable for UI preview.
-    """
+    """Build a dry-run preview of planned operations for selected groups before modifying any file."""
     planned: List[dict] = []
     total_bytes = 0
     groups_with_no_keeper = 0
+    groups_skipped_unselected = 0
 
     for grp in groups:
+        if not grp.get("selected", True):
+            groups_skipped_unselected += 1
+            continue
         files = grp.get("files", [])
         keepers = [f for f in files if f.get("keep")]
         dupes = [f for f in files if not f.get("keep")]
@@ -226,6 +218,7 @@ def preview_action(
         "total_bytes": total_bytes,
         "total_human": human_size(total_bytes),
         "groups_with_no_keeper": groups_with_no_keeper,
+        "groups_skipped_unselected": groups_skipped_unselected,
         "operations": planned,
     }
 
@@ -235,9 +228,11 @@ def execute_quarantine(
     quarantine_base_dir: Path,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
 ) -> dict:
-    """Safely move redundant duplicates into a timestamped quarantine folder with restore manifest.
+    """Safely move redundant duplicates in selected groups into a timestamped quarantine folder.
 
     Re-verifies each group's kept file exists and matches SHA-256 before moving any duplicate.
+    Uses instant atomic `os.replace()` when on the same volume, falling back to `atomic_copy_verified`
+    + `unlink()` across different volumes.
     """
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     q_dir = quarantine_base_dir / f"_HMS_QUARANTINE_{ts}"
@@ -245,6 +240,8 @@ def execute_quarantine(
 
     tasks: List[Tuple[str, Path, Path, int]] = []
     for grp in groups:
+        if not grp.get("selected", True):
+            continue
         files = grp.get("files", [])
         keepers = [f for f in files if f.get("keep")]
         if not keepers:
@@ -279,10 +276,23 @@ def execute_quarantine(
                 continue
 
             dst = q_dir / _safe_rel_under_quarantine(dup_path)
-            status, verified_hash = atomic_copy_verified(dup_path, dst, only_if_newer=False)
-            if verified_hash != dup_hash:
-                raise ValueError(f"Quarantine copy hash mismatch for {dst}")
-            dup_path.unlink()
+            dst.parent.mkdir(parents=True, exist_ok=True)
+
+            move_method = "cross_volume_copy"
+            verified_hash = dup_hash
+            if _same_volume(dup_path, dst.parent) and not dst.exists():
+                try:
+                    os.replace(dup_path, dst)
+                    move_method = "atomic_rename"
+                except OSError:
+                    move_method = "cross_volume_copy"
+
+            if move_method != "atomic_rename":
+                _status, verified_hash = atomic_copy_verified(dup_path, dst, only_if_newer=False)
+                if verified_hash != dup_hash:
+                    raise ValueError(f"Quarantine copy hash mismatch for {dst}")
+                dup_path.unlink()
+
             freed_bytes += sz
             moved.append({
                 "group_id": gid,
@@ -291,7 +301,7 @@ def execute_quarantine(
                 "kept_reference": str(keeper_path),
                 "size": sz,
                 "sha256": verified_hash,
-                "copy_status": status,
+                "move_method": move_method,
             })
         except Exception as exc:
             logger.exception("Quarantine failed for %s", dup_path)
@@ -300,6 +310,7 @@ def execute_quarantine(
     manifest = {
         "created_at": datetime.now().isoformat(),
         "quarantine_dir": str(q_dir),
+        "kind": "duplicates",
         "moved_count": len(moved),
         "freed_bytes": freed_bytes,
         "freed_human": human_size(freed_bytes),
@@ -323,28 +334,56 @@ def restore_quarantine(manifest_path: Path) -> dict:
     for item in manifest.get("items", []):
         q_path = Path(item["quarantine_path"])
         orig_path = Path(item["original_path"])
+        expected_sha = item.get("sha256", "")
+        is_zero = int(item.get("size", 0)) == 0
         try:
             if not q_path.exists():
                 errors.append(f"Missing quarantined file: {q_path}")
                 continue
+            orig_path.parent.mkdir(parents=True, exist_ok=True)
+            if is_zero:
+                if q_path.stat().st_size != 0:
+                    raise ValueError(f"Expected 0-byte quarantined file: {q_path}")
+                if _same_volume(q_path, orig_path.parent):
+                    os.replace(q_path, orig_path)
+                else:
+                    shutil.move(str(q_path), str(orig_path))
+                restored += 1
+                continue
+
+            if expected_sha:
+                actual_sha = full_sha256_file(q_path)
+                if actual_sha != expected_sha:
+                    raise ValueError(f"Restore SHA-256 mismatch for {orig_path}")
+
+            if _same_volume(q_path, orig_path.parent) and not orig_path.exists():
+                try:
+                    os.replace(q_path, orig_path)
+                    restored += 1
+                    continue
+                except OSError:
+                    pass
+
             _status, digest = atomic_copy_verified(q_path, orig_path, only_if_newer=False)
-            if digest != item["sha256"]:
+            if expected_sha and digest != expected_sha:
                 raise ValueError(f"Restore SHA-256 mismatch for {orig_path}")
             q_path.unlink()
             restored += 1
         except Exception as exc:
             errors.append(f"{orig_path}: {exc}")
 
-    return {"restored_count": restored, "errors": errors}
+    return {"restored_count": restored, "errors": errors, "manifest_path": str(manifest_path)}
 
 
 def execute_delete_verified(
     groups: Sequence[dict],
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
 ) -> dict:
-    """Permanently delete redundant duplicates ONLY after re-verifying kept counterpart SHA-256."""
+    """Permanently delete redundant duplicates in selected groups ONLY after re-verifying kept SHA-256."""
     tasks: List[Tuple[str, Path, Path, int]] = []
     for grp in groups:
+        if not grp.get("selected", True):
+            continue
         files = grp.get("files", [])
         keepers = [f for f in files if f.get("keep")]
         if not keepers:
@@ -408,7 +447,7 @@ def execute_sort_latest(
     only_if_newer: bool = True,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
 ) -> dict:
-    """Atomically copy + SHA-256 verify each group's kept (latest) file into target_dir."""
+    """Atomically copy + SHA-256 verify each selected group's kept (latest) file into target_dir."""
     preview = preview_action(groups, mode="sort_latest", target_dir=str(target_dir), sort_layout=sort_layout)
     ops = preview["operations"]
     results: List[dict] = []
@@ -449,6 +488,83 @@ def execute_sort_latest(
     return summary
 
 
+def execute_zero_byte_cleanup(
+    paths: Sequence[str],
+    mode: str = "quarantine",
+    quarantine_base_dir: Optional[Path] = None,
+    progress_cb: Optional[Callable[[int, int, str], None]] = None,
+) -> dict:
+    """Safely quarantine or delete verified 0-byte files.
+
+    Re-checks `st_size == 0` immediately before touching each file so any file that
+    became non-empty after the scan is never modified.
+    """
+    if mode not in ("quarantine", "delete"):
+        raise ValueError(f"Unsupported zero-byte cleanup mode: {mode}")
+    if mode == "quarantine" and quarantine_base_dir is None:
+        raise ValueError("quarantine_base_dir is required for zero-byte quarantine.")
+
+    q_dir: Optional[Path] = None
+    if mode == "quarantine" and quarantine_base_dir is not None:
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        q_dir = quarantine_base_dir / f"_HMS_QUARANTINE_{ts}_ZEROBYTE"
+        q_dir.mkdir(parents=True, exist_ok=True)
+
+    processed: List[dict] = []
+    errors: List[str] = []
+    total = len(paths)
+
+    for idx, raw in enumerate(paths, 1):
+        p = Path(raw)
+        if progress_cb:
+            progress_cb(idx, total, str(p))
+        try:
+            if not p.exists() or not p.is_file():
+                errors.append(f"Skipped missing file: {p}")
+                continue
+            if p.stat().st_size != 0:
+                errors.append(f"Safety stop: file is no longer 0 bytes ({p})")
+                continue
+            if mode == "delete":
+                p.unlink()
+                processed.append({"deleted_path": str(p), "original_path": str(p), "size": 0})
+            else:
+                assert q_dir is not None
+                dst = q_dir / _safe_rel_under_quarantine(p)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if _same_volume(p, dst.parent):
+                    os.replace(p, dst)
+                else:
+                    shutil.move(str(p), str(dst))
+                processed.append({
+                    "original_path": str(p),
+                    "quarantine_path": str(dst),
+                    "size": 0,
+                    "sha256": "",
+                })
+        except Exception as exc:
+            errors.append(f"{p}: {exc}")
+
+    result: dict = {
+        "completed_at": datetime.now().isoformat(),
+        "mode": mode,
+        "kind": "zero_byte",
+        "processed_count": len(processed),
+        "moved_count": len(processed) if mode == "quarantine" else 0,
+        "deleted_count": len(processed) if mode == "delete" else 0,
+        "freed_bytes": 0,
+        "freed_human": "0.00 B",
+        "errors": errors,
+        "items": processed,
+    }
+    if mode == "quarantine" and q_dir is not None:
+        result["quarantine_dir"] = str(q_dir)
+        manifest_path = q_dir / "restore_manifest.json"
+        atomic_write_json(manifest_path, result)
+        result["manifest_path"] = str(manifest_path)
+    return result
+
+
 def export_report_json(report: dict, out_path: Path) -> Path:
     """Atomically export full scan report as JSON."""
     atomic_write_json(out_path, report)
@@ -459,11 +575,12 @@ def export_report_csv(report: dict, out_path: Path) -> Path:
     """Atomically export duplicate groups as a flat CSV spreadsheet."""
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["group_id", "hash_type", "digest", "action", "size_bytes", "size_human", "modified", "path"])
+    writer.writerow(["group_id", "selected", "hash_type", "digest", "action", "size_bytes", "size_human", "modified", "path"])
     for grp in report.get("groups", []):
         for f in grp.get("files", []):
             writer.writerow([
                 grp["group_id"],
+                "YES" if grp.get("selected", True) else "SKIP",
                 grp["hash_type"],
                 grp["digest"],
                 "KEEP" if f.get("keep") else "DUPLICATE",
@@ -477,58 +594,99 @@ def export_report_csv(report: dict, out_path: Path) -> Path:
 
 
 def run_selftest() -> bool:
-    """Run isolated self-tests for atomic copy, quarantine + restore, verified delete, sort, and export."""
+    """Run isolated self-tests for same-volume quarantine, restore, unselected skip, zero-byte cleanup, sort, delete, and export."""
     try:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             src_a = root / "a" / "song.wav"
             src_b = root / "b" / "song_copy.wav"
             src_c = root / "c" / "song_copy2.wav"
-            src_a.parent.mkdir()
-            src_b.parent.mkdir()
-            src_c.parent.mkdir()
+            unselected_a = root / "u" / "keep.wav"
+            unselected_b = root / "u" / "dup.wav"
+            zero_a = root / "z" / "empty1.wav"
+            zero_b = root / "z" / "empty2.wav"
+            not_zero = root / "z" / "nonempty.wav"
+
+            for p in (src_a, src_b, src_c, unselected_a, unselected_b, zero_a, zero_b, not_zero):
+                p.parent.mkdir(parents=True, exist_ok=True)
 
             payload = b"RIFF" + os.urandom(4096)
             src_a.write_bytes(payload)
             src_b.write_bytes(payload)
             src_c.write_bytes(payload)
+            unselected_a.write_bytes(payload)
+            unselected_b.write_bytes(payload)
+            zero_a.write_bytes(b"")
+            zero_b.write_bytes(b"")
+            not_zero.write_bytes(b"DATA")
             digest = full_sha256_file(src_a)
 
-            groups = [{
-                "group_id": "sha256_test",
-                "hash_type": "sha256",
-                "digest": digest,
-                "file_size": len(payload),
-                "wasted_bytes": len(payload) * 2,
-                "files": [
-                    {"path": str(src_a), "rel": "a/song.wav", "size": len(payload), "mtime_iso": "2026-12-24 12:00:00", "keep": True},
-                    {"path": str(src_b), "rel": "b/song_copy.wav", "size": len(payload), "mtime_iso": "2026-12-20 12:00:00", "keep": False},
-                    {"path": str(src_c), "rel": "c/song_copy2.wav", "size": len(payload), "mtime_iso": "2026-12-19 12:00:00", "keep": False},
-                ],
-            }]
+            groups = [
+                {
+                    "group_id": "sha256_test",
+                    "hash_type": "sha256",
+                    "digest": digest,
+                    "file_size": len(payload),
+                    "wasted_bytes": len(payload) * 2,
+                    "selected": True,
+                    "files": [
+                        {"path": str(src_a), "rel": "a/song.wav", "size": len(payload), "mtime_iso": "2026-12-24 12:00:00", "keep": True},
+                        {"path": str(src_b), "rel": "b/song_copy.wav", "size": len(payload), "mtime_iso": "2026-12-20 12:00:00", "keep": False},
+                        {"path": str(src_c), "rel": "c/song_copy2.wav", "size": len(payload), "mtime_iso": "2026-12-19 12:00:00", "keep": False},
+                    ],
+                },
+                {
+                    "group_id": "sha256_skipped",
+                    "hash_type": "sha256",
+                    "digest": digest,
+                    "file_size": len(payload),
+                    "wasted_bytes": len(payload),
+                    "selected": False,
+                    "files": [
+                        {"path": str(unselected_a), "rel": "u/keep.wav", "size": len(payload), "mtime_iso": "2026-12-24 12:00:00", "keep": True},
+                        {"path": str(unselected_b), "rel": "u/dup.wav", "size": len(payload), "mtime_iso": "2026-12-20 12:00:00", "keep": False},
+                    ],
+                },
+            ]
 
-            # 1. Quarantine + Restore round-trip
+            # 1. Dry-run skips unselected group
+            prev = preview_action(groups, mode="quarantine", target_dir=str(root / "quarantine"))
+            assert prev["op_count"] == 2 and prev["groups_skipped_unselected"] == 1
+
+            # 2. Same-volume instant atomic Quarantine + Restore round-trip
             q_base = root / "quarantine"
             q_res = execute_quarantine(groups, q_base)
             assert q_res["moved_count"] == 2 and not q_res["errors"], f"Quarantine failed: {q_res}"
+            assert all(it["move_method"] == "atomic_rename" for it in q_res["items"]), f"Expected atomic_rename: {q_res}"
             assert src_a.exists() and not src_b.exists() and not src_c.exists()
+            assert unselected_b.exists(), "Unselected group file should not be quarantined"
 
             r_res = restore_quarantine(Path(q_res["manifest_path"]))
             assert r_res["restored_count"] == 2 and not r_res["errors"], f"Restore failed: {r_res}"
             assert src_b.exists() and src_c.exists()
 
-            # 2. Sort latest-only into target vault
+            # 3. Zero-byte quarantine + restore + delete + safety refusal on non-zero
+            zq_res = execute_zero_byte_cleanup([str(zero_a), str(not_zero)], mode="quarantine", quarantine_base_dir=q_base)
+            assert zq_res["moved_count"] == 1 and len(zq_res["errors"]) == 1
+            assert not zero_a.exists() and not_zero.exists()
+            zr_res = restore_quarantine(Path(zq_res["manifest_path"]))
+            assert zr_res["restored_count"] == 1 and zero_a.exists()
+            zd_res = execute_zero_byte_cleanup([str(zero_a), str(zero_b)], mode="delete")
+            assert zd_res["deleted_count"] == 2 and not zero_a.exists() and not zero_b.exists()
+
+            # 4. Sort latest-only into target vault
             vault = root / "vault"
             s_res = execute_sort_latest(groups, vault, sort_layout="per_item_folder")
             assert s_res["processed_count"] == 1 and not s_res["errors"]
             assert (vault / "song" / "song.wav").exists()
 
-            # 3. Verified permanent delete
+            # 5. Verified permanent delete
             d_res = execute_delete_verified(groups)
             assert d_res["deleted_count"] == 2 and not d_res["errors"]
             assert src_a.exists() and not src_b.exists() and not src_c.exists()
+            assert unselected_b.exists()
 
-            # 4. CSV + JSON atomic exports
+            # 6. CSV + JSON atomic exports
             rep = {"groups": groups}
             export_report_json(rep, root / "out.json")
             export_report_csv(rep, root / "out.csv")

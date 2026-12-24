@@ -41,7 +41,6 @@
       overflow: hidden;
     }
 
-    /* Custom scrollbars */
     ::-webkit-scrollbar { width: 8px; height: 8px; }
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.14); border-radius: 4px; }
@@ -172,7 +171,7 @@
     /* MAIN GRID */
     .workspace {
       display: grid;
-      grid-template-columns: 350px 1fr;
+      grid-template-columns: 356px 1fr;
       overflow: hidden;
     }
 
@@ -191,7 +190,7 @@
       padding: 16px;
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 15px;
     }
 
     .sidebar-footer {
@@ -376,6 +375,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 8px;
       padding: 8px 10px;
       background: var(--bg-canvas);
       border: 1px solid var(--border);
@@ -396,10 +396,11 @@
     }
 
     input[type="checkbox"] {
-      width: 16px;
-      height: 16px;
+      width: 15px;
+      height: 15px;
       accent-color: var(--emerald);
       cursor: pointer;
+      flex-shrink: 0;
     }
 
     /* MAIN PANEL */
@@ -423,7 +424,7 @@
       background: var(--bg-panel);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      padding: 12px 14px;
+      padding: 10px 12px;
       position: relative;
       overflow: hidden;
     }
@@ -450,9 +451,9 @@
 
     .kpi-value {
       font-family: var(--mono);
-      font-size: 22px;
+      font-size: 20px;
       font-weight: 800;
-      margin-top: 4px;
+      margin-top: 3px;
       font-variant-numeric: tabular-nums;
     }
 
@@ -585,16 +586,27 @@
     .tab-pane {
       display: none;
       flex: 1;
+      min-height: 0;
       overflow: hidden;
       flex-direction: column;
       gap: 10px;
     }
     .tab-pane.active { display: flex; }
+    #pane-planner {
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+    #previewContainer {
+      flex: 1 0 auto;
+      min-height: 170px;
+      overflow-y: auto;
+    }
 
     .toolbar {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
+      flex-wrap: wrap;
       flex-shrink: 0;
     }
 
@@ -613,6 +625,12 @@
       border: 1px solid var(--border);
       border-radius: var(--radius);
       overflow: hidden;
+      transition: opacity 0.15s;
+    }
+
+    .dup-card.is-skipped {
+      opacity: 0.5;
+      border-style: dashed;
     }
 
     .dup-head {
@@ -726,6 +744,17 @@
       margin-left: 6px;
     }
 
+    .pagination-bar {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 10px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+
     /* ACTION PLANNER */
     .mode-grid {
       display: grid;
@@ -762,6 +791,36 @@
       border-radius: var(--radius);
       padding: 12px 14px;
       flex-shrink: 0;
+    }
+
+    .restore-panel {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px 14px;
+      flex-shrink: 0;
+    }
+
+    .restore-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 115px;
+      overflow-y: auto;
+      margin-top: 8px;
+    }
+
+    .restore-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 10px;
+      background: var(--bg-canvas);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      font-family: var(--mono);
+      font-size: 11px;
     }
 
     .preview-table {
@@ -873,7 +932,7 @@
         <div>
           <div class="brand-title">
             HMS FILE FORGE
-            <span class="version-pill" id="versionPill">v1.0.0</span>
+            <span class="version-pill" id="versionPill">v1.1.0</span>
           </div>
           <div class="brand-sub">SHA-256 Duplicate Engine &amp; Vault Sorter</div>
         </div>
@@ -952,9 +1011,20 @@
             <div class="toggle-row">
               <label for="chkFullSha">
                 Full SHA-256 Verification
-                <small>Confirms every byte after 3-point sample hash</small>
+                <small>Parallel byte-for-byte check after 3-point sample</small>
               </label>
               <input type="checkbox" id="chkFullSha" checked />
+            </div>
+
+            <div class="toggle-row">
+              <label for="chkUseCache">
+                SQLite Hash Cache
+                <small id="cacheStatsMeta">0 cached hashes (0.00 B)</small>
+              </label>
+              <div style="display:flex; align-items:center; gap:6px;">
+                <button class="btn btn-sm" id="btnClearCache" title="Clear cached hashes">Clear</button>
+                <input type="checkbox" id="chkUseCache" checked />
+              </div>
             </div>
           </div>
 
@@ -987,7 +1057,7 @@
           <div class="kpi-card emerald">
             <div class="kpi-label">Reclaimable Space</div>
             <div class="kpi-value" id="kpiReclaim">0.00 B</div>
-            <div class="kpi-sub">Verified exact copies</div>
+            <div class="kpi-sub" id="kpiCacheHits">Verified exact copies</div>
           </div>
           <div class="kpi-card crimson">
             <div class="kpi-label">Zero-Byte / Skipped</div>
@@ -1023,14 +1093,21 @@
         <!-- TAB 1: DUPLICATE GROUPS -->
         <section class="tab-pane active" id="pane-groups">
           <div class="toolbar">
-            <input type="text" id="searchGroups" placeholder="Filter duplicate groups by filename or path..." style="max-width:360px;" />
-            <button class="btn btn-sm" id="btnAutoLatest" disabled>Auto-Select Latest</button>
+            <input type="text" id="searchGroups" placeholder="Filter duplicate groups by filename or path..." style="max-width:290px;" />
+            <button class="btn btn-sm" id="btnSelectAll" disabled>Select All</button>
+            <button class="btn btn-sm" id="btnSkipAll" disabled>Skip All</button>
+            <select id="keepStrategySelect" style="width:165px;" title="Batch KEEP selection rule">
+              <option value="latest">KEEP: Latest Modified</option>
+              <option value="shortest_path">KEEP: Shortest Path</option>
+              <option value="preferred_root">KEEP: Preferred Root</option>
+            </select>
+            <button class="btn btn-sm" id="btnAutoLatest" disabled>Apply KEEP Rule</button>
             <span style="margin-left:auto; font-family:var(--mono); font-size:11px; color:var(--text-muted);" id="showingCount"></span>
           </div>
           <div class="scroll-pane" id="groupsContainer">
             <div class="empty-state">
               <h3>Ready to Forge</h3>
-              <p>Select folders to audit (like <code>H:\Downloads</code>), toggle the <strong>+ Emulation 16</strong> preset to protect your ROM/ISO folders, and run a 3-stage SHA-256 scan. Nothing is ever modified during a scan.</p>
+              <p>Select target folders on the left, add any exclusions (e.g. <strong>+ Emulation 16</strong> or <strong>+ Dev Noise</strong>), and run a parallel 3-stage SHA-256 scan. Nothing is ever modified during a scan.</p>
             </div>
           </div>
         </section>
@@ -1040,11 +1117,11 @@
           <div class="mode-grid">
             <div class="mode-card active" data-mode="quarantine">
               <h4>Reversible Quarantine <span class="latest-tag">SAFEST</span></h4>
-              <p>Atomically moves redundant duplicates into a timestamped <code>_HMS_QUARANTINE</code> folder with a one-click restore manifest.</p>
+              <p>Instant atomic same-volume move (or SHA-256 verified cross-drive copy) into <code>_HMS_QUARANTINE</code> with a one-click restore manifest.</p>
             </div>
             <div class="mode-card" data-mode="sort_latest">
               <h4>Sort Latest-Only to Vault</h4>
-              <p>Atomically copies &amp; SHA-256 verifies only the <strong>KEEP</strong> (latest) files into a clean destination folder.</p>
+              <p>Atomically copies &amp; SHA-256 verifies only the <strong>KEEP</strong> files from selected groups into a clean destination folder.</p>
             </div>
             <div class="mode-card" data-mode="delete_verified">
               <h4>Verified Permanent Delete</h4>
@@ -1053,8 +1130,8 @@
           </div>
 
           <div class="action-controls">
-            <div id="targetDirWrap" style="display:flex; gap:6px; flex:1; min-width:280px;">
-              <input type="text" id="actionTargetInput" placeholder="Destination folder (e.g. H:\Downloads\_Quarantine or H:\SUNO)" />
+            <div id="targetDirWrap" style="display:flex; gap:6px; flex:1; min-width:260px;">
+              <input type="text" id="actionTargetInput" placeholder="Destination folder (e.g. H:\Downloads\_HMS_Quarantine)" />
               <button class="btn btn-sm" id="btnBrowseActionTarget">Browse</button>
             </div>
             <select id="sortLayoutSelect" style="width:190px; display:none;">
@@ -1064,23 +1141,40 @@
             </select>
             <button class="btn" id="btnDryRun" disabled>Build Dry-Run Preview</button>
             <button class="btn btn-emerald" id="btnExecuteAction" disabled>Execute Verified Action</button>
-            <button class="btn btn-sm" id="btnRestoreLast" style="display:none;">Undo Last Quarantine</button>
           </div>
 
           <div class="scroll-pane" id="previewContainer">
             <div class="empty-state">
               <h3>Dry-Run Before Every Change</h3>
-              <p>Run a scan first, review your <strong>KEEP</strong> selections, then click <strong>Build Dry-Run Preview</strong> to inspect every single file operation before executing.</p>
+              <p>Run a scan, check/uncheck which duplicate groups to include, then click <strong>Build Dry-Run Preview</strong> to inspect every operation before executing.</p>
+            </div>
+          </div>
+
+          <!-- PERSISTENT QUARANTINE RESTORE MANAGER -->
+          <div class="restore-panel">
+            <div class="section-label" style="margin-bottom:0;">
+              <span>Quarantine Restore Manager (Persisted Across Restarts)</span>
+              <button class="btn btn-sm" id="btnBrowseManifest">Browse Manifest...</button>
+            </div>
+            <div class="restore-list" id="restoreHistoryList">
+              <div style="font-size:11.5px; color:var(--text-muted);">No quarantine runs recorded yet. Use "Browse Manifest..." to restore any existing <code>restore_manifest.json</code>.</div>
             </div>
           </div>
         </section>
 
         <!-- TAB 3: ZERO-BYTE FILES -->
         <section class="tab-pane" id="pane-zero">
+          <div class="toolbar">
+            <button class="btn btn-sm" id="btnZeroSelectAll" disabled>Select All</button>
+            <button class="btn btn-sm" id="btnZeroClearSel" disabled>Clear Selection</button>
+            <button class="btn btn-sm btn-emerald" id="btnZeroQuarantine" disabled>Quarantine Selected</button>
+            <button class="btn btn-sm btn-danger" id="btnZeroDelete" disabled>Delete Selected</button>
+            <span style="margin-left:auto; font-family:var(--mono); font-size:11px; color:var(--text-muted);" id="zeroSelCount">0 selected</span>
+          </div>
           <div class="scroll-pane" id="zeroContainer">
             <div class="empty-state">
               <h3>No Zero-Byte Files Detected</h3>
-              <p>Any 0-byte empty or truncated files discovered during a scan will appear here.</p>
+              <p>Any 0-byte empty or truncated files discovered during a scan will appear here with safe quarantine or delete controls.</p>
             </div>
           </div>
         </section>
@@ -1114,11 +1208,16 @@
       presets: {},
       profile: "all",
       scanRunning: false,
+      actionRunning: false,
       report: null,
       actionMode: "quarantine",
       preview: null,
-      lastQuarantineManifest: null,
+      quarantineHistory: [],
+      groupLimit: 100,
+      selectedZeroPaths: new Set(),
+      pendingConfirmAction: null,
       pollTimer: null,
+      saveTimer: null,
     };
 
     const $ = (id) => document.getElementById(id);
@@ -1159,6 +1258,68 @@
       return await res.json();
     }
 
+    function scheduleSaveSettings() {
+      clearTimeout(state.saveTimer);
+      state.saveTimer = setTimeout(async () => {
+        try {
+          await api("/api/settings", "POST", {
+            roots: state.roots,
+            excludes: state.excludes,
+            profile: state.profile,
+            custom_exts: $("customExtInput").value.trim(),
+            min_size_bytes: Number($("minSizeSelect").value || 1),
+            full_sha256: $("chkFullSha").checked,
+            use_cache: $("chkUseCache").checked,
+            preferred_keep_root: $("prefKeepInput").value.trim(),
+            action_mode: state.actionMode,
+            action_target_dir: $("actionTargetInput").value.trim(),
+            sort_layout: $("sortLayoutSelect").value,
+          });
+        } catch (err) {
+          // Ignore transient settings save errors
+        }
+      }, 350);
+    }
+
+    async function loadSettings() {
+      try {
+        const res = await api("/api/settings");
+        if (!res.ok || !res.settings) return;
+        const s = res.settings;
+        state.roots = Array.isArray(s.roots) ? s.roots : [];
+        state.excludes = Array.isArray(s.excludes) ? s.excludes : [];
+        state.profile = s.profile || "all";
+        $("customExtInput").value = s.custom_exts || "";
+        $("minSizeSelect").value = String(s.min_size_bytes || 1);
+        $("chkFullSha").checked = s.full_sha256 !== false;
+        $("chkUseCache").checked = s.use_cache !== false;
+        $("prefKeepInput").value = s.preferred_keep_root || "";
+        $("actionTargetInput").value = s.action_target_dir || "";
+        $("sortLayoutSelect").value = s.sort_layout || "per_item_folder";
+
+        document.querySelectorAll("#profileGroup .pill-btn").forEach((b) => {
+          b.classList.toggle("active", b.dataset.profile === state.profile);
+        });
+        $("customExtBox").style.display = state.profile === "custom" ? "block" : "none";
+
+        setActionMode(s.action_mode || "quarantine", false);
+        renderChips();
+        renderQuarantineHistory(s.quarantine_history || []);
+      } catch (err) {
+        // Ignore startup load errors
+      }
+    }
+
+    function setActionMode(mode, persist = true) {
+      state.actionMode = ["quarantine", "sort_latest", "delete_verified"].includes(mode) ? mode : "quarantine";
+      document.querySelectorAll(".mode-card").forEach((c) => c.classList.toggle("active", c.dataset.mode === state.actionMode));
+      $("targetDirWrap").style.display = state.actionMode === "delete_verified" ? "none" : "flex";
+      $("sortLayoutSelect").style.display = state.actionMode === "sort_latest" ? "block" : "none";
+      state.preview = null;
+      $("btnExecuteAction").disabled = true;
+      if (persist) scheduleSaveSettings();
+    }
+
     function renderChips() {
       $("rootsCount").textContent = state.roots.length;
       $("rootsList").innerHTML = state.roots.map((r, i) => `
@@ -1183,6 +1344,12 @@
       if (!state.roots.some((x) => x.toLowerCase() === v.toLowerCase())) {
         state.roots.push(v);
         renderChips();
+        // Smart default quarantine destination if none set yet
+        if (!$("actionTargetInput").value.trim()) {
+          const cleanRoot = v.replace(/[\\/]+$/, "");
+          $("actionTargetInput").value = `${cleanRoot}\\_HMS_Quarantine`;
+        }
+        scheduleSaveSettings();
       }
     }
 
@@ -1192,6 +1359,7 @@
       if (!state.excludes.some((x) => x.toLowerCase() === v.toLowerCase())) {
         state.excludes.push(v);
         renderChips();
+        scheduleSaveSettings();
       }
     }
 
@@ -1210,6 +1378,32 @@
       }).join("");
     }
 
+    function renderQuarantineHistory(history) {
+      state.quarantineHistory = history || [];
+      const container = $("restoreHistoryList");
+      if (!state.quarantineHistory.length) {
+        container.innerHTML = `<div style="font-size:11.5px; color:var(--text-muted);">No quarantine runs recorded yet. Use "Browse Manifest..." to restore any existing <code>restore_manifest.json</code>.</div>`;
+        return;
+      }
+      container.innerHTML = state.quarantineHistory.slice(0, 10).map((h) => {
+        const stamp = String(h.created_at || "").replace("T", " ").slice(0, 19);
+        const kindTag = h.kind === "zero_byte" ? "0-BYTE" : "DUPES";
+        return `
+          <div class="restore-item">
+            <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${esc(h.manifest_path)}">
+              <strong>${esc(stamp)}</strong> &middot; [${kindTag}] ${h.moved_count} file(s) (${esc(h.freed_human)}) &middot; ${esc(h.quarantine_dir || h.manifest_path)}
+            </span>
+            <div style="display:flex; gap:6px; flex-shrink:0;">
+              <button class="btn btn-sm" data-open-path="${esc(h.quarantine_dir || h.manifest_path)}">Open</button>
+              ${h.restored
+                ? `<span class="latest-tag" style="padding:3px 7px;">RESTORED</span>`
+                : `<button class="btn btn-sm btn-emerald" data-restore-manifest="${esc(h.manifest_path)}">Restore</button>`}
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
     function renderLogs(logs) {
       $("tbLog").textContent = logs.length;
       $("logContainer").innerHTML = [...logs].reverse().map((l) => `
@@ -1220,18 +1414,25 @@
       `).join("");
     }
 
-    function renderProgress(p, running) {
-      const st = p.stage || "idle";
-      $("stWalk").className = "stage-pill" + (st === "walking" ? " active" : ["sample_hash", "full_hash", "complete"].includes(st) ? " done" : "");
-      $("stSample").className = "stage-pill" + (st === "sample_hash" ? " active" : ["full_hash", "complete"].includes(st) ? " done" : "");
-      $("stFull").className = "stage-pill" + (st === "full_hash" ? " active" : st === "complete" ? " done" : "");
+    function renderProgress(p, scanRunning, ap) {
+      if (ap && ap.running) {
+        const pct = ap.total > 0 ? Math.min(100, (ap.done / ap.total) * 100) : 15;
+        $("progressFill").style.width = `${pct.toFixed(1)}%`;
+        $("progressPct").textContent = `ACTION (${String(ap.mode || "").toUpperCase()}) — ${ap.done}/${ap.total} (${pct.toFixed(0)}%)`;
+        $("progressMsg").textContent = `Executing ${ap.mode}: ${ap.current || "..."}`;
+      } else {
+        const st = p.stage || "idle";
+        $("stWalk").className = "stage-pill" + (st === "walking" ? " active" : ["sample_hash", "full_hash", "complete"].includes(st) ? " done" : "");
+        $("stSample").className = "stage-pill" + (st === "sample_hash" ? " active" : ["full_hash", "complete"].includes(st) ? " done" : "");
+        $("stFull").className = "stage-pill" + (st === "full_hash" ? " active" : st === "complete" ? " done" : "");
 
-      $("progressFill").style.width = `${Math.min(100, Number(p.percent || 0))}%`;
-      $("progressPct").textContent = `${st.toUpperCase()} — ${Number(p.percent || 0).toFixed(0)}% (${Number(p.elapsed_sec || 0).toFixed(1)}s)`;
-      $("progressMsg").textContent = p.message || "Ready.";
+        $("progressFill").style.width = `${Math.min(100, Number(p.percent || 0))}%`;
+        $("progressPct").textContent = `${st.toUpperCase()} — ${Number(p.percent || 0).toFixed(0)}% (${Number(p.elapsed_sec || 0).toFixed(1)}s)`;
+        $("progressMsg").textContent = p.message || "Ready.";
+      }
 
       const btn = $("btnScan");
-      if (running) {
+      if (scanRunning) {
         btn.textContent = "Cancel Running Scan";
         btn.className = "btn btn-danger";
         btn.style.width = "100%";
@@ -1251,16 +1452,30 @@
       $("kpiGroups").textContent = Number(s.duplicate_groups || 0).toLocaleString();
       $("kpiRedundant").textContent = `${Number(s.redundant_files || 0).toLocaleString()} redundant files`;
       $("kpiReclaim").textContent = s.reclaimable_human || "0.00 B";
+      const hits = Number(s.cache_hits || 0);
+      $("kpiCacheHits").textContent = hits > 0 ? `${hits.toLocaleString()} hash cache hits` : "Verified exact copies";
       $("kpiZero").textContent = Number(s.zero_byte_count || 0).toLocaleString();
-      $("kpiSkipped").textContent = `${Number(s.excluded_dirs_skipped || 0).toLocaleString()} excluded dirs skipped`;
+      const hl = Number(s.hardlinks_skipped || 0);
+      $("kpiSkipped").textContent = `${Number(s.excluded_dirs_skipped || 0).toLocaleString()} dirs skipped${hl ? ` · ${hl} hardlinks` : ""}`;
       $("tbGroups").textContent = s.duplicate_groups || 0;
       $("tbZero").textContent = s.zero_byte_count || 0;
 
       const hasGroups = (s.duplicate_groups || 0) > 0;
       $("btnExportJson").disabled = false;
       $("btnExportCsv").disabled = false;
+      $("btnSelectAll").disabled = !hasGroups;
+      $("btnSkipAll").disabled = !hasGroups;
       $("btnAutoLatest").disabled = !hasGroups;
       $("btnDryRun").disabled = !hasGroups;
+    }
+
+    function getFilteredGroups() {
+      if (!state.report || !state.report.groups) return [];
+      const q = $("searchGroups").value.trim().toLowerCase();
+      return state.report.groups.filter((g) => {
+        if (!q) return true;
+        return g.files.some((f) => f.path.toLowerCase().includes(q) || f.name.toLowerCase().includes(q));
+      });
     }
 
     function renderGroups() {
@@ -1271,16 +1486,13 @@
         return;
       }
 
-      const q = $("searchGroups").value.trim().toLowerCase();
-      const filtered = state.report.groups.filter((g) => {
-        if (!q) return true;
-        return g.files.some((f) => f.path.toLowerCase().includes(q) || f.name.toLowerCase().includes(q));
-      });
+      const filtered = getFilteredGroups();
+      const selectedCount = filtered.filter((g) => g.selected !== false).length;
+      const visible = filtered.slice(0, state.groupLimit);
+      $("showingCount").textContent = `Showing ${visible.length} of ${filtered.length} (${selectedCount} selected)`;
 
-      const capped = filtered.slice(0, 150);
-      $("showingCount").textContent = `Showing ${capped.length} of ${filtered.length} groups (largest savings first)`;
-
-      container.innerHTML = capped.map((g) => {
+      const cardsHtml = visible.map((g) => {
+        const isSel = g.selected !== false;
         const newestMtime = Math.max(...g.files.map((f) => f.mtime || 0));
         const rows = g.files.map((f) => {
           const isLatest = Math.abs((f.mtime || 0) - newestMtime) <= 2;
@@ -1300,9 +1512,10 @@
         }).join("");
 
         return `
-          <div class="dup-card">
+          <div class="dup-card ${isSel ? "" : "is-skipped"}">
             <div class="dup-head">
               <div class="dup-title">
+                <input type="checkbox" data-sel-gid="${esc(g.group_id)}" ${isSel ? "checked" : ""} title="Include this group in Dry-Run & Execute" />
                 <span class="fname" title="${esc(g.files[0].name)}">${esc(g.files[0].name)}</span>
                 <span class="hash-badge" data-copy-hash="${esc(g.digest)}" title="Click to copy full ${esc(g.hash_type.toUpperCase())}">
                   ${esc(g.hash_type.toUpperCase())}: ${esc(g.digest.slice(0, 12))}
@@ -1312,27 +1525,55 @@
                 <span style="font-family:var(--mono); font-size:11px; color:var(--text-secondary);">
                   ${g.files.length} copies &times; ${fmtSize(g.file_size)}
                 </span>
-                <span class="waste-badge">Reclaim ${fmtSize(g.wasted_bytes)}</span>
+                <span class="waste-badge">${isSel ? `Reclaim ${fmtSize(g.wasted_bytes)}` : "SKIPPED"}</span>
               </div>
             </div>
             <div>${rows}</div>
           </div>
         `;
       }).join("");
+
+      const remaining = filtered.length - visible.length;
+      const pagerHtml = remaining > 0 ? `
+        <div class="pagination-bar">
+          <span style="font-family:var(--mono); font-size:11.5px; color:var(--text-secondary);">${remaining} more duplicate group(s) hidden</span>
+          <button class="btn btn-sm" id="btnLoadMore">Load Next 100</button>
+          <button class="btn btn-sm" id="btnShowAll">Show All (${filtered.length})</button>
+        </div>
+      ` : "";
+
+      container.innerHTML = cardsHtml + pagerHtml;
+    }
+
+    function updateZeroButtons() {
+      const z = (state.report && state.report.zero_byte_files) || [];
+      const selCount = state.selectedZeroPaths.size;
+      $("zeroSelCount").textContent = `${selCount} of ${z.length} selected`;
+      $("btnZeroSelectAll").disabled = z.length === 0;
+      $("btnZeroClearSel").disabled = selCount === 0;
+      $("btnZeroQuarantine").disabled = selCount === 0;
+      $("btnZeroDelete").disabled = selCount === 0;
     }
 
     function renderZeroBytes() {
       const z = (state.report && state.report.zero_byte_files) || [];
+      const validPaths = new Set(z.map((f) => f.path));
+      for (const p of [...state.selectedZeroPaths]) {
+        if (!validPaths.has(p)) state.selectedZeroPaths.delete(p);
+      }
+      updateZeroButtons();
+
       if (!z.length) {
         $("zeroContainer").innerHTML = `<div class="empty-state"><h3>No Zero-Byte Files Found</h3><p>All scanned files have valid non-zero byte sizes.</p></div>`;
         return;
       }
       $("zeroContainer").innerHTML = `
         <table class="preview-table">
-          <thead><tr><th>Modified</th><th>Path</th><th>Action</th></tr></thead>
+          <thead><tr><th style="width:36px;">Sel</th><th>Modified</th><th>Path</th><th>Action</th></tr></thead>
           <tbody>
             ${z.map((f) => `
               <tr>
+                <td><input type="checkbox" data-zero-path="${esc(f.path)}" ${state.selectedZeroPaths.has(f.path) ? "checked" : ""} /></td>
                 <td>${esc(f.mtime_iso)}</td>
                 <td title="${esc(f.path)}">${esc(f.path)}</td>
                 <td><button class="btn btn-sm" data-open-path="${esc(f.path)}">Reveal</button></td>
@@ -1347,14 +1588,15 @@
       state.preview = prev;
       $("btnExecuteAction").disabled = !prev || prev.op_count === 0;
       if (!prev || prev.op_count === 0) {
-        $("previewContainer").innerHTML = `<div class="empty-state"><h3>Nothing to Execute</h3><p>No operations match the selected action mode.</p></div>`;
+        $("previewContainer").innerHTML = `<div class="empty-state"><h3>Nothing to Execute</h3><p>No operations match the selected groups and action mode.</p></div>`;
         return;
       }
       const ops = prev.operations.slice(0, 300);
       const isSort = prev.mode === "sort_latest";
+      const skipNote = prev.groups_skipped_unselected ? ` &middot; ${prev.groups_skipped_unselected} group(s) skipped` : "";
       $("previewContainer").innerHTML = `
         <div style="padding:8px 12px; background:var(--bg-panel); border:1px solid var(--border); border-radius:8px; font-family:var(--mono); font-size:12px;">
-          DRY-RUN SUMMARY: <strong>${prev.op_count.toLocaleString()}</strong> file(s) &middot; <strong>${esc(prev.total_human)}</strong>
+          DRY-RUN SUMMARY: <strong>${prev.op_count.toLocaleString()}</strong> file(s) &middot; <strong>${esc(prev.total_human)}</strong>${skipNote}
           ${prev.operations.length > 300 ? ` (showing first 300)` : ""}
         </div>
         <table class="preview-table">
@@ -1388,30 +1630,52 @@
       }
     }
 
+    function openConfirmModal(title, bodyText, onConfirm) {
+      $("modalTitle").textContent = title;
+      $("modalBody").textContent = bodyText;
+      state.pendingConfirmAction = onConfirm;
+      $("confirmModal").classList.add("open");
+    }
+
     let wasRunning = false;
     let wasActionRunning = false;
 
-    async function pollStatus() {
+    function scheduleNextPoll() {
+      clearTimeout(state.pollTimer);
+      if (document.hidden && !state.scanRunning && !state.actionRunning) return;
+      const delay = (state.scanRunning || state.actionRunning) ? 600 : 10000;
+      state.pollTimer = setTimeout(() => pollStatus(false), delay);
+    }
+
+    async function pollStatus(forceRefresh = false) {
+      clearTimeout(state.pollTimer);
       try {
-        const s = await api("/api/status");
+        const url = forceRefresh ? "/api/status?refresh_drives=1" : "/api/status";
+        const s = await api(url);
         $("versionPill").textContent = `v${s.version}`;
         state.presets = s.presets || {};
         renderDrives(s.drives);
         renderLogs(s.activity_log || []);
-        renderProgress(s.scan_progress || {}, s.scan_running);
+        renderQuarantineHistory(s.quarantine_history || []);
+        if (s.cache_stats) {
+          $("cacheStatsMeta").textContent = `${Number(s.cache_stats.entries || 0).toLocaleString()} cached hashes (${s.cache_stats.size_human || "0.00 B"})`;
+        }
+
+        const ap = s.action_progress || {};
+        state.scanRunning = !!s.scan_running;
+        state.actionRunning = !!ap.running;
+        renderProgress(s.scan_progress || {}, state.scanRunning, ap);
         if (s.summary) renderSummary(s.summary);
 
-        if (wasRunning && !s.scan_running) {
+        if (wasRunning && !state.scanRunning) {
+          state.groupLimit = 100;
           await fetchResults();
           if (s.scan_error) toast(s.scan_error, true);
           else toast("Duplicate scan completed.");
         }
-        wasRunning = s.scan_running;
-        state.scanRunning = s.scan_running;
+        wasRunning = state.scanRunning;
 
-        const ap = s.action_progress || {};
         if (ap.running) {
-          $("progressMsg").textContent = `Executing ${ap.mode}: ${ap.done}/${ap.total} — ${ap.current}`;
           $("btnExecuteAction").disabled = true;
         }
         if (wasActionRunning && !ap.running) {
@@ -1419,20 +1683,22 @@
             toast(`Action failed: ${ap.error}`, true);
           } else if (ap.result) {
             toast("Verified action completed cleanly!");
-            if (ap.mode === "quarantine" && ap.result.manifest_path) {
-              state.lastQuarantineManifest = ap.result.manifest_path;
-              $("btnRestoreLast").style.display = "inline-flex";
-            }
             await fetchResults();
             state.preview = null;
             $("btnExecuteAction").disabled = true;
           }
         }
-        wasActionRunning = !!ap.running;
+        wasActionRunning = state.actionRunning;
       } catch (err) {
         // Ignore transient poll glitches
+      } finally {
+        scheduleNextPoll();
       }
     }
+
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) pollStatus(false);
+    });
 
     // EVENT BINDINGS
     $("btnAddRoot").onclick = () => { addRoot($("rootInput").value); $("rootInput").value = ""; };
@@ -1450,16 +1716,16 @@
     };
     $("btnBrowseActionTarget").onclick = async () => {
       const res = await api("/api/browse-folder", "POST", { initial_dir: $("actionTargetInput").value || state.roots[0] || "" });
-      if (res.path) $("actionTargetInput").value = res.path;
+      if (res.path) { $("actionTargetInput").value = res.path; scheduleSaveSettings(); }
     };
 
     $("rootsList").onclick = (e) => {
       const idx = e.target.getAttribute("data-rm-root");
-      if (idx !== null) { state.roots.splice(Number(idx), 1); renderChips(); }
+      if (idx !== null) { state.roots.splice(Number(idx), 1); renderChips(); scheduleSaveSettings(); }
     };
     $("exclList").onclick = (e) => {
       const idx = e.target.getAttribute("data-rm-excl");
-      if (idx !== null) { state.excludes.splice(Number(idx), 1); renderChips(); }
+      if (idx !== null) { state.excludes.splice(Number(idx), 1); renderChips(); scheduleSaveSettings(); }
     };
 
     $("btnPresetEmu").onclick = () => {
@@ -1470,7 +1736,7 @@
       (state.presets.dev_noise || []).forEach(addExclude);
       toast("Added Dev/Build exclusions.");
     };
-    $("btnClearExcl").onclick = () => { state.excludes = []; renderChips(); };
+    $("btnClearExcl").onclick = () => { state.excludes = []; renderChips(); scheduleSaveSettings(); };
 
     $("profileGroup").onclick = (e) => {
       const btn = e.target.closest(".pill-btn");
@@ -1478,6 +1744,21 @@
       state.profile = btn.dataset.profile;
       document.querySelectorAll("#profileGroup .pill-btn").forEach((b) => b.classList.toggle("active", b === btn));
       $("customExtBox").style.display = state.profile === "custom" ? "block" : "none";
+      scheduleSaveSettings();
+    };
+
+    ["customExtInput", "minSizeSelect", "chkFullSha", "chkUseCache", "prefKeepInput", "actionTargetInput", "sortLayoutSelect"].forEach((id) => {
+      $(id).addEventListener("change", scheduleSaveSettings);
+    });
+
+    $("btnClearCache").onclick = async () => {
+      const res = await api("/api/cache/clear", "POST", {});
+      if (res.ok) {
+        toast("SQLite hash cache cleared.");
+        pollStatus(true);
+      } else {
+        toast(res.error || "Failed to clear cache.", true);
+      }
     };
 
     $("btnScan").onclick = async () => {
@@ -1502,10 +1783,12 @@
         custom_exts: customExts,
         min_size_bytes: Number($("minSizeSelect").value || 1),
         full_sha256: $("chkFullSha").checked,
+        use_cache: $("chkUseCache").checked,
         preferred_keep_root: $("prefKeepInput").value.trim(),
+        keep_strategy: $("keepStrategySelect").value,
       });
       if (!res.ok) toast(res.error || "Failed to start scan.", true);
-      else pollStatus();
+      else { state.scanRunning = true; pollStatus(false); }
     };
 
     document.querySelectorAll(".tab-btn").forEach((btn) => {
@@ -1515,9 +1798,38 @@
       };
     });
 
-    $("searchGroups").oninput = () => renderGroups();
+    $("searchGroups").oninput = () => { state.groupLimit = 100; renderGroups(); };
+
+    $("btnSelectAll").onclick = async () => {
+      const gids = getFilteredGroups().map((g) => g.group_id);
+      const res = await api("/api/group/select-all", "POST", { selected: true, group_ids: gids });
+      if (res.ok) { await fetchResults(); state.preview = null; $("btnExecuteAction").disabled = true; }
+    };
+
+    $("btnSkipAll").onclick = async () => {
+      const gids = getFilteredGroups().map((g) => g.group_id);
+      const res = await api("/api/group/select-all", "POST", { selected: false, group_ids: gids });
+      if (res.ok) { await fetchResults(); state.preview = null; $("btnExecuteAction").disabled = true; }
+    };
 
     $("groupsContainer").onclick = async (e) => {
+      if (e.target.id === "btnLoadMore") {
+        state.groupLimit += 100;
+        renderGroups();
+        return;
+      }
+      if (e.target.id === "btnShowAll") {
+        state.groupLimit = 999999;
+        renderGroups();
+        return;
+      }
+      const selBox = e.target.closest("[data-sel-gid]");
+      if (selBox) {
+        const gid = selBox.getAttribute("data-sel-gid");
+        const res = await api("/api/group/select", "POST", { group_id: gid, selected: selBox.checked });
+        if (res.ok) { await fetchResults(); state.preview = null; $("btnExecuteAction").disabled = true; }
+        return;
+      }
       const keepBtn = e.target.closest("[data-keep-gid]");
       if (keepBtn) {
         const gid = keepBtn.getAttribute("data-keep-gid");
@@ -1538,25 +1850,17 @@
       }
     };
 
-    $("zeroContainer").onclick = async (e) => {
-      const openBtn = e.target.closest("[data-open-path]");
-      if (openBtn) await api("/api/open-explorer", "POST", { path: openBtn.getAttribute("data-open-path") });
-    };
-
     $("btnAutoLatest").onclick = async () => {
-      const res = await api("/api/group/auto-latest", "POST", { preferred_root: $("prefKeepInput").value.trim() });
-      if (res.ok) { await fetchResults(); toast("Selected latest file as KEEP across all groups."); }
+      const strategy = $("keepStrategySelect").value;
+      const res = await api("/api/group/auto-latest", "POST", {
+        preferred_root: $("prefKeepInput").value.trim(),
+        strategy,
+      });
+      if (res.ok) { await fetchResults(); state.preview = null; $("btnExecuteAction").disabled = true; toast(`Applied KEEP rule: ${strategy}`); }
     };
 
     document.querySelectorAll(".mode-card").forEach((card) => {
-      card.onclick = () => {
-        state.actionMode = card.dataset.mode;
-        document.querySelectorAll(".mode-card").forEach((c) => c.classList.toggle("active", c === card));
-        $("targetDirWrap").style.display = state.actionMode === "delete_verified" ? "none" : "flex";
-        $("sortLayoutSelect").style.display = state.actionMode === "sort_latest" ? "block" : "none";
-        state.preview = null;
-        $("btnExecuteAction").disabled = true;
-      };
+      card.onclick = () => setActionMode(card.dataset.mode, true);
     });
 
     $("btnDryRun").onclick = async () => {
@@ -1580,37 +1884,117 @@
         sort_latest: "Atomic SHA-256 Sort Latest-Only",
         delete_verified: "VERIFIED PERMANENT DELETE",
       }[state.actionMode];
-      $("modalTitle").textContent = `Confirm: ${modeLabel}`;
-      $("modalBody").textContent =
-        `About to process ${state.preview.op_count.toLocaleString()} file(s) totaling ${state.preview.total_human}. ` +
-        `Every operation re-verifies SHA-256 before modifying any source file. Continue?`;
-      $("confirmModal").classList.add("open");
+      openConfirmModal(
+        `Confirm: ${modeLabel}`,
+        `About to process ${state.preview.op_count.toLocaleString()} file(s) totaling ${state.preview.total_human}. Every operation re-verifies SHA-256 before modifying any source file. Continue?`,
+        async () => {
+          const res = await api("/api/action/execute", "POST", {
+            mode: state.actionMode,
+            target_dir: $("actionTargetInput").value.trim(),
+            sort_layout: $("sortLayoutSelect").value,
+            only_if_newer: true,
+          });
+          if (!res.ok) toast(res.error || "Execution failed to start.", true);
+          else { state.actionRunning = true; pollStatus(false); }
+        }
+      );
     };
 
-    $("btnModalCancel").onclick = () => $("confirmModal").classList.remove("open");
-    $("btnModalConfirm").onclick = async () => {
-      $("confirmModal").classList.remove("open");
-      const res = await api("/api/action/execute", "POST", {
-        mode: state.actionMode,
-        target_dir: $("actionTargetInput").value.trim(),
-        sort_layout: $("sortLayoutSelect").value,
-        only_if_newer: true,
-      });
-      if (!res.ok) toast(res.error || "Execution failed to start.", true);
-      else pollStatus();
-    };
-
-    $("btnRestoreLast").onclick = async () => {
-      if (!state.lastQuarantineManifest) return;
-      const res = await api("/api/quarantine/restore", "POST", { manifest_path: state.lastQuarantineManifest });
+    // Quarantine Restore Manager
+    async function restoreFromManifest(mpath) {
+      const res = await api("/api/quarantine/restore", "POST", { manifest_path: mpath });
       if (res.ok) {
-        toast(`Restored ${res.result.restored_count} files from quarantine!`);
-        $("btnRestoreLast").style.display = "none";
+        toast(`Restored ${res.result.restored_count} file(s) from quarantine!`);
+        pollStatus(true);
       } else {
         toast(res.error || "Restore failed.", true);
       }
+    }
+
+    $("btnBrowseManifest").onclick = async () => {
+      const res = await api("/api/browse-file", "POST", { initial_dir: $("actionTargetInput").value || state.roots[0] || "" });
+      if (res.path) {
+        openConfirmModal(
+          "Restore From Quarantine Manifest",
+          `Restore all files listed in:\n${res.path}\nback to their original paths with SHA-256 verification?`,
+          () => restoreFromManifest(res.path)
+        );
+      }
     };
 
+    $("restoreHistoryList").onclick = async (e) => {
+      const openBtn = e.target.closest("[data-open-path]");
+      if (openBtn) {
+        await api("/api/open-explorer", "POST", { path: openBtn.getAttribute("data-open-path") });
+        return;
+      }
+      const restBtn = e.target.closest("[data-restore-manifest]");
+      if (restBtn) {
+        const mp = restBtn.getAttribute("data-restore-manifest");
+        openConfirmModal(
+          "Restore Quarantined Files",
+          `Restore all files from this quarantine batch back to their original paths?`,
+          () => restoreFromManifest(mp)
+        );
+      }
+    };
+
+    // Zero-Byte Actions
+    $("zeroContainer").onclick = async (e) => {
+      const cb = e.target.closest("[data-zero-path]");
+      if (cb) {
+        const p = cb.getAttribute("data-zero-path");
+        if (cb.checked) state.selectedZeroPaths.add(p);
+        else state.selectedZeroPaths.delete(p);
+        updateZeroButtons();
+        return;
+      }
+      const openBtn = e.target.closest("[data-open-path]");
+      if (openBtn) await api("/api/open-explorer", "POST", { path: openBtn.getAttribute("data-open-path") });
+    };
+
+    $("btnZeroSelectAll").onclick = () => {
+      const z = (state.report && state.report.zero_byte_files) || [];
+      z.forEach((f) => state.selectedZeroPaths.add(f.path));
+      renderZeroBytes();
+    };
+    $("btnZeroClearSel").onclick = () => {
+      state.selectedZeroPaths.clear();
+      renderZeroBytes();
+    };
+
+    function triggerZeroCleanup(mode) {
+      const paths = [...state.selectedZeroPaths];
+      if (!paths.length) return;
+      const targetDir = $("actionTargetInput").value.trim();
+      if (mode === "quarantine" && !targetDir) {
+        toast("Set a Destination folder in the Action Planner tab first.", true);
+        return;
+      }
+      openConfirmModal(
+        mode === "quarantine" ? "Quarantine Zero-Byte Files" : "Permanently Delete Zero-Byte Files",
+        `About to ${mode} ${paths.length} selected 0-byte file(s). Each file is re-checked to confirm it is still 0 bytes before acting. Continue?`,
+        async () => {
+          const res = await api("/api/zero-byte/cleanup", "POST", { mode, paths, target_dir: targetDir });
+          if (!res.ok) toast(res.error || "Zero-byte cleanup failed.", true);
+          else { state.actionRunning = true; pollStatus(false); }
+        }
+      );
+    }
+
+    $("btnZeroQuarantine").onclick = () => triggerZeroCleanup("quarantine");
+    $("btnZeroDelete").onclick = () => triggerZeroCleanup("delete");
+
+    // Modal
+    $("btnModalCancel").onclick = () => { $("confirmModal").classList.remove("open"); state.pendingConfirmAction = null; };
+    $("btnModalConfirm").onclick = async () => {
+      $("confirmModal").classList.remove("open");
+      const fn = state.pendingConfirmAction;
+      state.pendingConfirmAction = null;
+      if (fn) await fn();
+    };
+
+    // Top bar
     $("btnExportJson").onclick = async () => {
       const res = await api("/api/export", "POST", { format: "json" });
       if (res.ok) toast(`Saved JSON: ${res.path}`);
@@ -1621,12 +2005,13 @@
       if (res.ok) toast(`Saved CSV: ${res.path}`);
       else toast(res.error || "Export failed", true);
     };
-    $("btnRefreshDrives").onclick = () => pollStatus();
+    $("btnRefreshDrives").onclick = () => pollStatus(true);
 
     // Init
-    renderChips();
-    pollStatus();
-    state.pollTimer = setInterval(pollStatus, 800);
+    (async () => {
+      await loadSettings();
+      await pollStatus(true);
+    })();
   </script>
 </body>
 </html>
