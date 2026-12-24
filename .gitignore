@@ -1,0 +1,25 @@
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Generated runtime reports & quarantine folders
+reports/
+_HMS_QUARANTINE_*/
+*.log
+*.tmp.*
+
+# OS / Editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

@@ -1,0 +1,3 @@
+# Optional: enables native desktop window mode instead of default browser fallback.
+# HMS File Forge works with 100% Python standard library even without this installed.
+pywebview>=5.0

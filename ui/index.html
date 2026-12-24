@@ -1,0 +1,1632 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HMS File Forge — SHA-256 Duplicate Finder &amp; Vault Organizer</title>
+  <style>
+    :root {
+      --bg-canvas: #090a0e;
+      --bg-panel: #11131a;
+      --bg-elevated: #171a24;
+      --bg-hover: #1e2230;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text-primary: #eef1f7;
+      --text-secondary: #98a2b8;
+      --text-muted: #626c84;
+      --crimson: #e11d48;
+      --crimson-dim: rgba(225, 29, 72, 0.16);
+      --amber: #f59e0b;
+      --amber-dim: rgba(245, 158, 11, 0.16);
+      --emerald: #10b981;
+      --emerald-dim: rgba(16, 185, 129, 0.16);
+      --cyan: #38bdf8;
+      --cyan-dim: rgba(56, 189, 248, 0.14);
+      --mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+      --sans: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+      --radius: 10px;
+      --radius-sm: 6px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      height: 100%;
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--sans);
+      font-size: 13px;
+      line-height: 1.45;
+      overflow: hidden;
+    }
+
+    /* Custom scrollbars */
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.14); border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.24); }
+
+    .app-shell {
+      display: grid;
+      grid-template-rows: 58px 1fr;
+      height: 100vh;
+    }
+
+    /* TOP TELEMETRY BAR */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 18px;
+      background: linear-gradient(180deg, #131620 0%, #0d0f15 100%);
+      border-bottom: 1px solid var(--border);
+      gap: 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      flex-shrink: 0;
+    }
+
+    .brand-icon {
+      width: 32px;
+      height: 32px;
+      display: grid;
+      place-items: center;
+      border-radius: 8px;
+      background: linear-gradient(135deg, rgba(225,29,72,0.22), rgba(245,158,11,0.18));
+      border: 1px solid rgba(225,29,72,0.45);
+      box-shadow: 0 0 18px rgba(225, 29, 72, 0.22);
+    }
+
+    .brand-title {
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      font-size: 14px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .brand-sub {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+
+    .version-pill {
+      font-family: var(--mono);
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 99px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      color: var(--amber);
+    }
+
+    .drives-strip {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      overflow-x: auto;
+      padding: 4px 0;
+    }
+
+    .drive-pill {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 5px 10px;
+      flex-shrink: 0;
+    }
+
+    .drive-letter {
+      font-family: var(--mono);
+      font-weight: 700;
+      color: var(--cyan);
+      font-size: 12px;
+    }
+
+    .drive-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 92px;
+    }
+
+    .drive-free {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .drive-bar {
+      height: 4px;
+      width: 100%;
+      background: rgba(255,255,255,0.08);
+      border-radius: 2px;
+      overflow: hidden;
+    }
+
+    .drive-bar-fill {
+      height: 100%;
+      border-radius: 2px;
+      transition: width 0.35s ease;
+    }
+
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    /* MAIN GRID */
+    .workspace {
+      display: grid;
+      grid-template-columns: 350px 1fr;
+      overflow: hidden;
+    }
+
+    /* LEFT SIDEBAR */
+    .sidebar {
+      background: var(--bg-panel);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .sidebar-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .sidebar-footer {
+      padding: 14px 16px;
+      border-top: 1px solid var(--border);
+      background: #0d0f15;
+    }
+
+    .section-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      color: var(--text-secondary);
+      margin-bottom: 8px;
+    }
+
+    .input-row {
+      display: flex;
+      gap: 6px;
+    }
+
+    input[type="text"], select {
+      width: 100%;
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-strong);
+      color: var(--text-primary);
+      border-radius: var(--radius-sm);
+      padding: 7px 9px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+
+    input[type="text"]:focus, select:focus {
+      border-color: var(--cyan);
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      border-radius: var(--radius-sm);
+      padding: 7px 11px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.15s;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: var(--bg-hover);
+      border-color: rgba(255,255,255,0.28);
+    }
+
+    .btn:disabled {
+      opacity: 0.42;
+      cursor: not-allowed;
+    }
+
+    .btn-sm { padding: 4px 8px; font-size: 11px; }
+
+    .btn-primary {
+      width: 100%;
+      padding: 11px 16px;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      border: 1px solid rgba(245, 158, 11, 0.55);
+      background: linear-gradient(135deg, #d97706 0%, #e11d48 100%);
+      color: #fff;
+      box-shadow: 0 6px 20px rgba(225, 29, 72, 0.28);
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      filter: brightness(1.09);
+      border-color: rgba(255,255,255,0.4);
+    }
+
+    .btn-danger {
+      background: var(--crimson-dim);
+      border-color: rgba(225, 29, 72, 0.55);
+      color: #fda4af;
+    }
+    .btn-danger:hover:not(:disabled) { background: rgba(225, 29, 72, 0.3); }
+
+    .btn-emerald {
+      background: var(--emerald-dim);
+      border-color: rgba(16, 185, 129, 0.55);
+      color: #6ee7b7;
+    }
+    .btn-emerald:hover:not(:disabled) { background: rgba(16, 185, 129, 0.28); }
+
+    .chip-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+      max-height: 155px;
+      overflow-y: auto;
+    }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      max-width: 100%;
+      padding: 4px 8px;
+      border-radius: 6px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-primary);
+    }
+
+    .chip.excl {
+      background: rgba(225, 29, 72, 0.09);
+      border-color: rgba(225, 29, 72, 0.28);
+      color: #fecdd3;
+    }
+
+    .chip-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .chip-x {
+      background: none;
+      border: none;
+      color: var(--text-muted);
+      cursor: pointer;
+      font-size: 13px;
+      line-height: 1;
+      padding: 0 2px;
+    }
+    .chip-x:hover { color: #fff; }
+
+    .preset-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .pill-group {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+
+    .pill-btn {
+      background: var(--bg-canvas);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      border-radius: var(--radius-sm);
+      padding: 6px 4px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .pill-btn.active {
+      background: var(--cyan-dim);
+      border-color: rgba(56, 189, 248, 0.55);
+      color: #e0f2fe;
+    }
+
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 10px;
+      background: var(--bg-canvas);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      margin-top: 8px;
+    }
+
+    .toggle-row label {
+      font-size: 12px;
+      color: var(--text-primary);
+      cursor: pointer;
+    }
+
+    .toggle-row small {
+      display: block;
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
+
+    input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      accent-color: var(--emerald);
+      cursor: pointer;
+    }
+
+    /* MAIN PANEL */
+    .main-area {
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      padding: 16px 18px;
+      gap: 14px;
+    }
+
+    /* KPI STRIP */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      flex-shrink: 0;
+    }
+
+    .kpi-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .kpi-card::before {
+      content: "";
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      height: 2px;
+      background: var(--border-strong);
+    }
+    .kpi-card.cyan::before { background: var(--cyan); }
+    .kpi-card.amber::before { background: var(--amber); }
+    .kpi-card.emerald::before { background: var(--emerald); }
+    .kpi-card.crimson::before { background: var(--crimson); }
+
+    .kpi-label {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+
+    .kpi-value {
+      font-family: var(--mono);
+      font-size: 22px;
+      font-weight: 800;
+      margin-top: 4px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .kpi-card.emerald .kpi-value { color: #34d399; }
+    .kpi-card.amber .kpi-value { color: #fbbf24; }
+    .kpi-card.cyan .kpi-value { color: #7dd3fc; }
+    .kpi-card.crimson .kpi-value { color: #fb7185; }
+
+    .kpi-sub {
+      font-size: 11px;
+      color: var(--text-secondary);
+      margin-top: 2px;
+      font-family: var(--mono);
+    }
+
+    /* PROGRESS CONSOLE */
+    .progress-banner {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 11px 14px;
+      flex-shrink: 0;
+    }
+
+    .progress-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 8px;
+    }
+
+    .stage-pills {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .stage-pill {
+      font-family: var(--mono);
+      font-size: 10px;
+      padding: 3px 8px;
+      border-radius: 99px;
+      background: var(--bg-canvas);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+    }
+
+    .stage-pill.active {
+      background: var(--amber-dim);
+      border-color: rgba(245, 158, 11, 0.55);
+      color: #fde68a;
+    }
+
+    .stage-pill.done {
+      background: var(--emerald-dim);
+      border-color: rgba(16, 185, 129, 0.45);
+      color: #6ee7b7;
+    }
+
+    .progress-track {
+      height: 6px;
+      background: rgba(255,255,255,0.06);
+      border-radius: 99px;
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--amber), var(--crimson), var(--emerald));
+      border-radius: 99px;
+      transition: width 0.25s ease;
+    }
+
+    .progress-ticker {
+      margin-top: 6px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* TABS */
+    .tabs-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+      gap: 12px;
+    }
+
+    .tabs-left {
+      display: flex;
+      gap: 4px;
+    }
+
+    .tab-btn {
+      background: none;
+      border: none;
+      border-bottom: 2px solid transparent;
+      color: var(--text-secondary);
+      padding: 8px 14px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .tab-btn:hover { color: var(--text-primary); }
+    .tab-btn.active {
+      color: #fff;
+      border-bottom-color: var(--amber);
+    }
+
+    .tab-badge {
+      font-family: var(--mono);
+      font-size: 10px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      padding: 1px 6px;
+      border-radius: 99px;
+      margin-left: 6px;
+      color: var(--text-secondary);
+    }
+
+    .tab-pane {
+      display: none;
+      flex: 1;
+      overflow: hidden;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .tab-pane.active { display: flex; }
+
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .scroll-pane {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding-right: 4px;
+    }
+
+    /* DUPLICATE GROUP CARDS */
+    .dup-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    .dup-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      background: var(--bg-elevated);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .dup-title {
+      font-weight: 700;
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .dup-title span.fname {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .hash-badge {
+      font-family: var(--mono);
+      font-size: 10px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      background: var(--bg-canvas);
+      border: 1px solid var(--border);
+      color: var(--cyan);
+      cursor: pointer;
+    }
+
+    .waste-badge {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--amber-dim);
+      border: 1px solid rgba(245, 158, 11, 0.4);
+      color: #fde68a;
+      white-space: nowrap;
+    }
+
+    .dup-row {
+      display: grid;
+      grid-template-columns: 78px 142px 1fr auto;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      border-bottom: 1px solid rgba(255,255,255,0.04);
+      font-size: 12px;
+    }
+    .dup-row:last-child { border-bottom: none; }
+    .dup-row.is-keep { background: rgba(16, 185, 129, 0.06); }
+    .dup-row:hover { background: rgba(255,255,255,0.03); }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 5px;
+      cursor: pointer;
+      border: 1px solid transparent;
+    }
+    .status-pill.keep {
+      background: var(--emerald-dim);
+      border-color: rgba(16, 185, 129, 0.5);
+      color: #6ee7b7;
+    }
+    .status-pill.dupe {
+      background: var(--crimson-dim);
+      border-color: rgba(225, 29, 72, 0.4);
+      color: #fda4af;
+    }
+
+    .row-time {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .row-path {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--text-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .latest-tag {
+      font-family: var(--mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--cyan-dim);
+      color: #bae6fd;
+      margin-left: 6px;
+    }
+
+    /* ACTION PLANNER */
+    .mode-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .mode-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .mode-card:hover { border-color: var(--border-strong); background: var(--bg-elevated); }
+    .mode-card.active {
+      border-color: var(--amber);
+      background: linear-gradient(180deg, rgba(245,158,11,0.12), rgba(17,19,26,0.9));
+      box-shadow: 0 0 0 1px rgba(245,158,11,0.25);
+    }
+
+    .mode-card h4 { font-size: 13px; margin-bottom: 4px; display: flex; align-items: center; gap: 6px; }
+    .mode-card p { font-size: 11.5px; color: var(--text-secondary); }
+
+    .action-controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+      flex-shrink: 0;
+    }
+
+    .preview-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: var(--mono);
+      font-size: 11.5px;
+    }
+    .preview-table th {
+      text-align: left;
+      padding: 8px 10px;
+      background: var(--bg-elevated);
+      color: var(--text-secondary);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+    }
+    .preview-table td {
+      padding: 7px 10px;
+      border-bottom: 1px solid rgba(255,255,255,0.04);
+      max-width: 420px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* LOG FEED */
+    .log-line {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      padding: 5px 10px;
+      border-radius: 5px;
+      background: var(--bg-panel);
+      border-left: 3px solid var(--cyan);
+      display: flex;
+      gap: 10px;
+    }
+    .log-line.success { border-left-color: var(--emerald); }
+    .log-line.warn { border-left-color: var(--amber); }
+    .log-line.error { border-left-color: var(--crimson); }
+    .log-time { color: var(--text-muted); flex-shrink: 0; }
+
+    .empty-state {
+      margin: auto;
+      text-align: center;
+      max-width: 460px;
+      padding: 36px 20px;
+      color: var(--text-secondary);
+    }
+    .empty-state h3 { color: var(--text-primary); font-size: 16px; margin-bottom: 8px; }
+
+    /* TOAST */
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      background: #171a24;
+      border: 1px solid var(--border-strong);
+      border-left: 4px solid var(--emerald);
+      color: var(--text-primary);
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 12px;
+      box-shadow: 0 12px 30px rgba(0,0,0,0.5);
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: all 0.22s ease;
+      z-index: 99;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .toast.err { border-left-color: var(--crimson); }
+
+    /* CONFIRM MODAL */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0,0,0,0.72);
+      backdrop-filter: blur(4px);
+      display: none;
+      place-items: center;
+      z-index: 100;
+    }
+    .modal-backdrop.open { display: grid; }
+    .modal-box {
+      width: 460px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+      padding: 20px;
+      box-shadow: 0 24px 60px rgba(0,0,0,0.65);
+    }
+    .modal-box h3 { font-size: 16px; margin-bottom: 10px; }
+    .modal-box p { color: var(--text-secondary); margin-bottom: 16px; line-height: 1.5; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- TOP BAR -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2.2">
+            <polygon points="12 2 21 7 21 17 12 22 3 17 3 7 12 2"></polygon>
+            <circle cx="12" cy="12" r="3" stroke="#e11d48"></circle>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">
+            HMS FILE FORGE
+            <span class="version-pill" id="versionPill">v1.0.0</span>
+          </div>
+          <div class="brand-sub">SHA-256 Duplicate Engine &amp; Vault Sorter</div>
+        </div>
+      </div>
+
+      <div class="drives-strip" id="drivesStrip"></div>
+
+      <div class="top-actions">
+        <button class="btn btn-sm" id="btnExportJson" disabled>Export JSON</button>
+        <button class="btn btn-sm" id="btnExportCsv" disabled>Export CSV</button>
+        <button class="btn btn-sm" id="btnRefreshDrives">Refresh</button>
+      </div>
+    </header>
+
+    <!-- MAIN WORKSPACE -->
+    <div class="workspace">
+      <!-- LEFT TACTICAL SIDEBAR -->
+      <aside class="sidebar">
+        <div class="sidebar-scroll">
+          <!-- TARGET FOLDERS -->
+          <div>
+            <div class="section-label">
+              <span>1. Target Folders</span>
+              <span id="rootsCount">0</span>
+            </div>
+            <div class="input-row">
+              <input type="text" id="rootInput" placeholder="e.g. H:\Downloads" />
+              <button class="btn btn-sm" id="btnBrowseRoot" title="Browse Windows Folder">Browse</button>
+              <button class="btn btn-sm" id="btnAddRoot">Add</button>
+            </div>
+            <div class="chip-list" id="rootsList"></div>
+          </div>
+
+          <!-- EXCLUDED FOLDERS -->
+          <div>
+            <div class="section-label">
+              <span>2. Excluded Folders (Never Walked)</span>
+              <span id="exclCount">0</span>
+            </div>
+            <div class="input-row">
+              <input type="text" id="exclInput" placeholder="Folder name or full path" />
+              <button class="btn btn-sm" id="btnBrowseExcl" title="Browse Folder to Exclude">Browse</button>
+              <button class="btn btn-sm" id="btnAddExcl">Add</button>
+            </div>
+            <div class="preset-row">
+              <button class="btn btn-sm" id="btnPresetEmu">+ Emulation 16</button>
+              <button class="btn btn-sm" id="btnPresetDev">+ Dev Noise</button>
+              <button class="btn btn-sm" id="btnClearExcl">Clear</button>
+            </div>
+            <div class="chip-list" id="exclList"></div>
+          </div>
+
+          <!-- SCAN PROFILE -->
+          <div>
+            <div class="section-label"><span>3. File Filter &amp; Verification</span></div>
+            <div class="pill-group" id="profileGroup">
+              <button class="pill-btn active" data-profile="all">All Files</button>
+              <button class="pill-btn" data-profile="audio">Audio / Stems</button>
+              <button class="pill-btn" data-profile="media">Media</button>
+              <button class="pill-btn" data-profile="archives">Archives</button>
+              <button class="pill-btn" data-profile="custom">Custom</button>
+            </div>
+            <div id="customExtBox" style="display:none; margin-top:8px;">
+              <input type="text" id="customExtInput" placeholder=".wav, .flac, .json, .jpg" />
+            </div>
+
+            <div style="margin-top:8px;">
+              <select id="minSizeSelect" title="Minimum file size to include">
+                <option value="1">Min size: All non-empty (&gt; 0 B)</option>
+                <option value="1048576">Min size: &ge; 1 MB</option>
+                <option value="10485760">Min size: &ge; 10 MB</option>
+                <option value="52428800">Min size: &ge; 50 MB</option>
+              </select>
+            </div>
+
+            <div class="toggle-row">
+              <label for="chkFullSha">
+                Full SHA-256 Verification
+                <small>Confirms every byte after 3-point sample hash</small>
+              </label>
+              <input type="checkbox" id="chkFullSha" checked />
+            </div>
+          </div>
+
+          <!-- PREFERRED KEEP ROOT -->
+          <div>
+            <div class="section-label"><span>4. Preferred Keep Root (Tie-Break)</span></div>
+            <input type="text" id="prefKeepInput" placeholder="Optional, e.g. H:\SUNO" />
+          </div>
+        </div>
+
+        <div class="sidebar-footer">
+          <button class="btn btn-primary" id="btnScan">Launch Duplicate Scan</button>
+        </div>
+      </aside>
+
+      <!-- RIGHT CONSOLE -->
+      <main class="main-area">
+        <!-- KPI CARDS -->
+        <section class="kpi-grid">
+          <div class="kpi-card cyan">
+            <div class="kpi-label">Files Indexed</div>
+            <div class="kpi-value" id="kpiFiles">0</div>
+            <div class="kpi-sub" id="kpiBytes">0.00 B scanned</div>
+          </div>
+          <div class="kpi-card amber">
+            <div class="kpi-label">Duplicate Groups</div>
+            <div class="kpi-value" id="kpiGroups">0</div>
+            <div class="kpi-sub" id="kpiRedundant">0 redundant files</div>
+          </div>
+          <div class="kpi-card emerald">
+            <div class="kpi-label">Reclaimable Space</div>
+            <div class="kpi-value" id="kpiReclaim">0.00 B</div>
+            <div class="kpi-sub">Verified exact copies</div>
+          </div>
+          <div class="kpi-card crimson">
+            <div class="kpi-label">Zero-Byte / Skipped</div>
+            <div class="kpi-value" id="kpiZero">0</div>
+            <div class="kpi-sub" id="kpiSkipped">0 excluded dirs skipped</div>
+          </div>
+        </section>
+
+        <!-- PIPELINE PROGRESS -->
+        <section class="progress-banner">
+          <div class="progress-top">
+            <div class="stage-pills">
+              <span class="stage-pill" id="stWalk">1. INDEX</span>
+              <span class="stage-pill" id="stSample">2. 3-PT SAMPLE</span>
+              <span class="stage-pill" id="stFull">3. FULL SHA-256</span>
+            </div>
+            <span style="font-family:var(--mono); font-size:11.5px; color:var(--text-secondary);" id="progressPct">IDLE — 0%</span>
+          </div>
+          <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+          <div class="progress-ticker" id="progressMsg">Add one or more target folders on the left and click Launch Duplicate Scan.</div>
+        </section>
+
+        <!-- TABS -->
+        <div class="tabs-bar">
+          <div class="tabs-left">
+            <button class="tab-btn active" data-tab="groups">Duplicate Groups <span class="tab-badge" id="tbGroups">0</span></button>
+            <button class="tab-btn" data-tab="planner">Action Planner (Dry-Run)</button>
+            <button class="tab-btn" data-tab="zero">Zero-Byte Files <span class="tab-badge" id="tbZero">0</span></button>
+            <button class="tab-btn" data-tab="log">Activity Log <span class="tab-badge" id="tbLog">0</span></button>
+          </div>
+        </div>
+
+        <!-- TAB 1: DUPLICATE GROUPS -->
+        <section class="tab-pane active" id="pane-groups">
+          <div class="toolbar">
+            <input type="text" id="searchGroups" placeholder="Filter duplicate groups by filename or path..." style="max-width:360px;" />
+            <button class="btn btn-sm" id="btnAutoLatest" disabled>Auto-Select Latest</button>
+            <span style="margin-left:auto; font-family:var(--mono); font-size:11px; color:var(--text-muted);" id="showingCount"></span>
+          </div>
+          <div class="scroll-pane" id="groupsContainer">
+            <div class="empty-state">
+              <h3>Ready to Forge</h3>
+              <p>Select folders to audit (like <code>H:\Downloads</code>), toggle the <strong>+ Emulation 16</strong> preset to protect your ROM/ISO folders, and run a 3-stage SHA-256 scan. Nothing is ever modified during a scan.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 2: ACTION PLANNER -->
+        <section class="tab-pane" id="pane-planner">
+          <div class="mode-grid">
+            <div class="mode-card active" data-mode="quarantine">
+              <h4>Reversible Quarantine <span class="latest-tag">SAFEST</span></h4>
+              <p>Atomically moves redundant duplicates into a timestamped <code>_HMS_QUARANTINE</code> folder with a one-click restore manifest.</p>
+            </div>
+            <div class="mode-card" data-mode="sort_latest">
+              <h4>Sort Latest-Only to Vault</h4>
+              <p>Atomically copies &amp; SHA-256 verifies only the <strong>KEEP</strong> (latest) files into a clean destination folder.</p>
+            </div>
+            <div class="mode-card" data-mode="delete_verified">
+              <h4>Verified Permanent Delete</h4>
+              <p>Re-verifies every kept file's SHA-256 on disk before permanently deleting redundant duplicates to free space instantly.</p>
+            </div>
+          </div>
+
+          <div class="action-controls">
+            <div id="targetDirWrap" style="display:flex; gap:6px; flex:1; min-width:280px;">
+              <input type="text" id="actionTargetInput" placeholder="Destination folder (e.g. H:\Downloads\_Quarantine or H:\SUNO)" />
+              <button class="btn btn-sm" id="btnBrowseActionTarget">Browse</button>
+            </div>
+            <select id="sortLayoutSelect" style="width:190px; display:none;">
+              <option value="per_item_folder">Layout: Own Folder / File</option>
+              <option value="preserve_rel">Layout: Preserve Subfolders</option>
+              <option value="flat_latest">Layout: Flat Latest Files</option>
+            </select>
+            <button class="btn" id="btnDryRun" disabled>Build Dry-Run Preview</button>
+            <button class="btn btn-emerald" id="btnExecuteAction" disabled>Execute Verified Action</button>
+            <button class="btn btn-sm" id="btnRestoreLast" style="display:none;">Undo Last Quarantine</button>
+          </div>
+
+          <div class="scroll-pane" id="previewContainer">
+            <div class="empty-state">
+              <h3>Dry-Run Before Every Change</h3>
+              <p>Run a scan first, review your <strong>KEEP</strong> selections, then click <strong>Build Dry-Run Preview</strong> to inspect every single file operation before executing.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: ZERO-BYTE FILES -->
+        <section class="tab-pane" id="pane-zero">
+          <div class="scroll-pane" id="zeroContainer">
+            <div class="empty-state">
+              <h3>No Zero-Byte Files Detected</h3>
+              <p>Any 0-byte empty or truncated files discovered during a scan will appear here.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 4: ACTIVITY LOG -->
+        <section class="tab-pane" id="pane-log">
+          <div class="scroll-pane" id="logContainer"></div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- CONFIRMATION MODAL -->
+  <div class="modal-backdrop" id="confirmModal">
+    <div class="modal-box">
+      <h3 id="modalTitle">Confirm Verified Execution</h3>
+      <p id="modalBody"></p>
+      <div class="modal-actions">
+        <button class="btn" id="btnModalCancel">Cancel</button>
+        <button class="btn btn-danger" id="btnModalConfirm">Confirm &amp; Execute</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const state = {
+      roots: [],
+      excludes: [],
+      presets: {},
+      profile: "all",
+      scanRunning: false,
+      report: null,
+      actionMode: "quarantine",
+      preview: null,
+      lastQuarantineManifest: null,
+      pollTimer: null,
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function esc(s) {
+      return String(s ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function fmtSize(bytes) {
+      let v = Number(bytes || 0);
+      const units = ["B", "KB", "MB", "GB", "TB"];
+      for (const u of units) {
+        if (v < 1024 || u === "TB") return `${v.toFixed(2)} ${u}`;
+        v /= 1024;
+      }
+      return `${v.toFixed(2)} TB`;
+    }
+
+    function toast(msg, isErr = false) {
+      const el = $("toast");
+      el.textContent = msg;
+      el.className = "toast show" + (isErr ? " err" : "");
+      clearTimeout(el._t);
+      el._t = setTimeout(() => { el.className = "toast"; }, 3400);
+    }
+
+    async function api(path, method = "GET", body = null) {
+      const opts = { method, headers: {} };
+      if (body !== null) {
+        opts.headers["Content-Type"] = "application/json";
+        opts.body = JSON.stringify(body);
+      }
+      const res = await fetch(path, opts);
+      return await res.json();
+    }
+
+    function renderChips() {
+      $("rootsCount").textContent = state.roots.length;
+      $("rootsList").innerHTML = state.roots.map((r, i) => `
+        <span class="chip" title="${esc(r)}">
+          <span class="chip-text">${esc(r)}</span>
+          <button class="chip-x" data-rm-root="${i}">&times;</button>
+        </span>
+      `).join("");
+
+      $("exclCount").textContent = state.excludes.length;
+      $("exclList").innerHTML = state.excludes.map((e, i) => `
+        <span class="chip excl" title="${esc(e)}">
+          <span class="chip-text">${esc(e)}</span>
+          <button class="chip-x" data-rm-excl="${i}">&times;</button>
+        </span>
+      `).join("");
+    }
+
+    function addRoot(val) {
+      const v = val.trim().replace(/^["']|["']$/g, "");
+      if (!v) return;
+      if (!state.roots.some((x) => x.toLowerCase() === v.toLowerCase())) {
+        state.roots.push(v);
+        renderChips();
+      }
+    }
+
+    function addExclude(val) {
+      const v = val.trim().replace(/^["']|["']$/g, "");
+      if (!v) return;
+      if (!state.excludes.some((x) => x.toLowerCase() === v.toLowerCase())) {
+        state.excludes.push(v);
+        renderChips();
+      }
+    }
+
+    function renderDrives(drives) {
+      $("drivesStrip").innerHTML = (drives || []).map((d) => {
+        const color = d.used_pct > 88 ? "var(--crimson)" : d.used_pct > 72 ? "var(--amber)" : "var(--emerald)";
+        return `
+          <div class="drive-pill" title="${esc(d.root)} — ${esc(d.free_human)} free of ${esc(d.total_human)} (${d.used_pct}% used)">
+            <span class="drive-letter">${esc(d.drive)}</span>
+            <div class="drive-meta">
+              <span class="drive-free">${esc(d.free_human)} free</span>
+              <div class="drive-bar"><div class="drive-bar-fill" style="width:${d.used_pct}%; background:${color};"></div></div>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function renderLogs(logs) {
+      $("tbLog").textContent = logs.length;
+      $("logContainer").innerHTML = [...logs].reverse().map((l) => `
+        <div class="log-line ${esc(l.level)}">
+          <span class="log-time">${esc(l.time)}</span>
+          <span>${esc(l.message)}</span>
+        </div>
+      `).join("");
+    }
+
+    function renderProgress(p, running) {
+      const st = p.stage || "idle";
+      $("stWalk").className = "stage-pill" + (st === "walking" ? " active" : ["sample_hash", "full_hash", "complete"].includes(st) ? " done" : "");
+      $("stSample").className = "stage-pill" + (st === "sample_hash" ? " active" : ["full_hash", "complete"].includes(st) ? " done" : "");
+      $("stFull").className = "stage-pill" + (st === "full_hash" ? " active" : st === "complete" ? " done" : "");
+
+      $("progressFill").style.width = `${Math.min(100, Number(p.percent || 0))}%`;
+      $("progressPct").textContent = `${st.toUpperCase()} — ${Number(p.percent || 0).toFixed(0)}% (${Number(p.elapsed_sec || 0).toFixed(1)}s)`;
+      $("progressMsg").textContent = p.message || "Ready.";
+
+      const btn = $("btnScan");
+      if (running) {
+        btn.textContent = "Cancel Running Scan";
+        btn.className = "btn btn-danger";
+        btn.style.width = "100%";
+        btn.style.padding = "11px 16px";
+      } else {
+        btn.textContent = "Launch Duplicate Scan";
+        btn.className = "btn btn-primary";
+        btn.style.width = "";
+        btn.style.padding = "";
+      }
+    }
+
+    function renderSummary(s) {
+      if (!s) return;
+      $("kpiFiles").textContent = Number(s.files_walked || 0).toLocaleString();
+      $("kpiBytes").textContent = `${s.bytes_walked_human || "0.00 B"} scanned`;
+      $("kpiGroups").textContent = Number(s.duplicate_groups || 0).toLocaleString();
+      $("kpiRedundant").textContent = `${Number(s.redundant_files || 0).toLocaleString()} redundant files`;
+      $("kpiReclaim").textContent = s.reclaimable_human || "0.00 B";
+      $("kpiZero").textContent = Number(s.zero_byte_count || 0).toLocaleString();
+      $("kpiSkipped").textContent = `${Number(s.excluded_dirs_skipped || 0).toLocaleString()} excluded dirs skipped`;
+      $("tbGroups").textContent = s.duplicate_groups || 0;
+      $("tbZero").textContent = s.zero_byte_count || 0;
+
+      const hasGroups = (s.duplicate_groups || 0) > 0;
+      $("btnExportJson").disabled = false;
+      $("btnExportCsv").disabled = false;
+      $("btnAutoLatest").disabled = !hasGroups;
+      $("btnDryRun").disabled = !hasGroups;
+    }
+
+    function renderGroups() {
+      const container = $("groupsContainer");
+      if (!state.report || !state.report.groups || state.report.groups.length === 0) {
+        $("showingCount").textContent = "";
+        container.innerHTML = `<div class="empty-state"><h3>Zero Exact Duplicates Found</h3><p>All scanned files in your selected folders are unique.</p></div>`;
+        return;
+      }
+
+      const q = $("searchGroups").value.trim().toLowerCase();
+      const filtered = state.report.groups.filter((g) => {
+        if (!q) return true;
+        return g.files.some((f) => f.path.toLowerCase().includes(q) || f.name.toLowerCase().includes(q));
+      });
+
+      const capped = filtered.slice(0, 150);
+      $("showingCount").textContent = `Showing ${capped.length} of ${filtered.length} groups (largest savings first)`;
+
+      container.innerHTML = capped.map((g) => {
+        const newestMtime = Math.max(...g.files.map((f) => f.mtime || 0));
+        const rows = g.files.map((f) => {
+          const isLatest = Math.abs((f.mtime || 0) - newestMtime) <= 2;
+          return `
+            <div class="dup-row ${f.keep ? "is-keep" : ""}">
+              <button class="status-pill ${f.keep ? "keep" : "dupe"}" data-keep-gid="${esc(g.group_id)}" data-keep-path="${esc(f.path)}" title="Click to mark this copy as KEEP">
+                ${f.keep ? "&#10003; KEEP" : "&times; DUPE"}
+              </button>
+              <span class="row-time">${esc(f.mtime_iso)}</span>
+              <span class="row-path" title="${esc(f.path)}">
+                ${esc(f.path)}
+                ${isLatest ? '<span class="latest-tag">LATEST</span>' : ""}
+              </span>
+              <button class="btn btn-sm" data-open-path="${esc(f.path)}">Reveal</button>
+            </div>
+          `;
+        }).join("");
+
+        return `
+          <div class="dup-card">
+            <div class="dup-head">
+              <div class="dup-title">
+                <span class="fname" title="${esc(g.files[0].name)}">${esc(g.files[0].name)}</span>
+                <span class="hash-badge" data-copy-hash="${esc(g.digest)}" title="Click to copy full ${esc(g.hash_type.toUpperCase())}">
+                  ${esc(g.hash_type.toUpperCase())}: ${esc(g.digest.slice(0, 12))}
+                </span>
+              </div>
+              <div style="display:flex; align-items:center; gap:8px;">
+                <span style="font-family:var(--mono); font-size:11px; color:var(--text-secondary);">
+                  ${g.files.length} copies &times; ${fmtSize(g.file_size)}
+                </span>
+                <span class="waste-badge">Reclaim ${fmtSize(g.wasted_bytes)}</span>
+              </div>
+            </div>
+            <div>${rows}</div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function renderZeroBytes() {
+      const z = (state.report && state.report.zero_byte_files) || [];
+      if (!z.length) {
+        $("zeroContainer").innerHTML = `<div class="empty-state"><h3>No Zero-Byte Files Found</h3><p>All scanned files have valid non-zero byte sizes.</p></div>`;
+        return;
+      }
+      $("zeroContainer").innerHTML = `
+        <table class="preview-table">
+          <thead><tr><th>Modified</th><th>Path</th><th>Action</th></tr></thead>
+          <tbody>
+            ${z.map((f) => `
+              <tr>
+                <td>${esc(f.mtime_iso)}</td>
+                <td title="${esc(f.path)}">${esc(f.path)}</td>
+                <td><button class="btn btn-sm" data-open-path="${esc(f.path)}">Reveal</button></td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      `;
+    }
+
+    function renderPreview(prev) {
+      state.preview = prev;
+      $("btnExecuteAction").disabled = !prev || prev.op_count === 0;
+      if (!prev || prev.op_count === 0) {
+        $("previewContainer").innerHTML = `<div class="empty-state"><h3>Nothing to Execute</h3><p>No operations match the selected action mode.</p></div>`;
+        return;
+      }
+      const ops = prev.operations.slice(0, 300);
+      const isSort = prev.mode === "sort_latest";
+      $("previewContainer").innerHTML = `
+        <div style="padding:8px 12px; background:var(--bg-panel); border:1px solid var(--border); border-radius:8px; font-family:var(--mono); font-size:12px;">
+          DRY-RUN SUMMARY: <strong>${prev.op_count.toLocaleString()}</strong> file(s) &middot; <strong>${esc(prev.total_human)}</strong>
+          ${prev.operations.length > 300 ? ` (showing first 300)` : ""}
+        </div>
+        <table class="preview-table">
+          <thead>
+            <tr>
+              <th>Size</th>
+              <th>Source File</th>
+              <th>${isSort ? "Destination (Atomic SHA-256 Copy)" : "Kept Counterpart (Verified Before Action)"}</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${ops.map((o) => `
+              <tr>
+                <td>${esc(o.size_human)}</td>
+                <td title="${esc(o.src)}">${esc(o.src)}</td>
+                <td title="${esc(isSort ? o.dst : o.kept_reference)}">${esc(isSort ? o.dst : o.kept_reference)}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      `;
+    }
+
+    async function fetchResults() {
+      const data = await api("/api/results");
+      if (data.ok && data.report) {
+        state.report = data.report;
+        renderSummary(data.report.summary);
+        renderGroups();
+        renderZeroBytes();
+      }
+    }
+
+    let wasRunning = false;
+    let wasActionRunning = false;
+
+    async function pollStatus() {
+      try {
+        const s = await api("/api/status");
+        $("versionPill").textContent = `v${s.version}`;
+        state.presets = s.presets || {};
+        renderDrives(s.drives);
+        renderLogs(s.activity_log || []);
+        renderProgress(s.scan_progress || {}, s.scan_running);
+        if (s.summary) renderSummary(s.summary);
+
+        if (wasRunning && !s.scan_running) {
+          await fetchResults();
+          if (s.scan_error) toast(s.scan_error, true);
+          else toast("Duplicate scan completed.");
+        }
+        wasRunning = s.scan_running;
+        state.scanRunning = s.scan_running;
+
+        const ap = s.action_progress || {};
+        if (ap.running) {
+          $("progressMsg").textContent = `Executing ${ap.mode}: ${ap.done}/${ap.total} — ${ap.current}`;
+          $("btnExecuteAction").disabled = true;
+        }
+        if (wasActionRunning && !ap.running) {
+          if (ap.error) {
+            toast(`Action failed: ${ap.error}`, true);
+          } else if (ap.result) {
+            toast("Verified action completed cleanly!");
+            if (ap.mode === "quarantine" && ap.result.manifest_path) {
+              state.lastQuarantineManifest = ap.result.manifest_path;
+              $("btnRestoreLast").style.display = "inline-flex";
+            }
+            await fetchResults();
+            state.preview = null;
+            $("btnExecuteAction").disabled = true;
+          }
+        }
+        wasActionRunning = !!ap.running;
+      } catch (err) {
+        // Ignore transient poll glitches
+      }
+    }
+
+    // EVENT BINDINGS
+    $("btnAddRoot").onclick = () => { addRoot($("rootInput").value); $("rootInput").value = ""; };
+    $("rootInput").onkeydown = (e) => { if (e.key === "Enter") $("btnAddRoot").click(); };
+    $("btnAddExcl").onclick = () => { addExclude($("exclInput").value); $("exclInput").value = ""; };
+    $("exclInput").onkeydown = (e) => { if (e.key === "Enter") $("btnAddExcl").click(); };
+
+    $("btnBrowseRoot").onclick = async () => {
+      const res = await api("/api/browse-folder", "POST", { initial_dir: $("rootInput").value });
+      if (res.path) addRoot(res.path);
+    };
+    $("btnBrowseExcl").onclick = async () => {
+      const res = await api("/api/browse-folder", "POST", { initial_dir: state.roots[0] || "" });
+      if (res.path) addExclude(res.path);
+    };
+    $("btnBrowseActionTarget").onclick = async () => {
+      const res = await api("/api/browse-folder", "POST", { initial_dir: $("actionTargetInput").value || state.roots[0] || "" });
+      if (res.path) $("actionTargetInput").value = res.path;
+    };
+
+    $("rootsList").onclick = (e) => {
+      const idx = e.target.getAttribute("data-rm-root");
+      if (idx !== null) { state.roots.splice(Number(idx), 1); renderChips(); }
+    };
+    $("exclList").onclick = (e) => {
+      const idx = e.target.getAttribute("data-rm-excl");
+      if (idx !== null) { state.excludes.splice(Number(idx), 1); renderChips(); }
+    };
+
+    $("btnPresetEmu").onclick = () => {
+      (state.presets.emulation_vault || []).forEach(addExclude);
+      toast("Added 16 Emulation Vault exclusions.");
+    };
+    $("btnPresetDev").onclick = () => {
+      (state.presets.dev_noise || []).forEach(addExclude);
+      toast("Added Dev/Build exclusions.");
+    };
+    $("btnClearExcl").onclick = () => { state.excludes = []; renderChips(); };
+
+    $("profileGroup").onclick = (e) => {
+      const btn = e.target.closest(".pill-btn");
+      if (!btn) return;
+      state.profile = btn.dataset.profile;
+      document.querySelectorAll("#profileGroup .pill-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      $("customExtBox").style.display = state.profile === "custom" ? "block" : "none";
+    };
+
+    $("btnScan").onclick = async () => {
+      if (state.scanRunning) {
+        await api("/api/scan/cancel", "POST", {});
+        toast("Cancelling scan...");
+        return;
+      }
+      if (!state.roots.length) {
+        const typed = $("rootInput").value.trim();
+        if (typed) { addRoot(typed); $("rootInput").value = ""; }
+      }
+      if (!state.roots.length) {
+        toast("Add at least one target folder first.", true);
+        return;
+      }
+      const customExts = $("customExtInput").value.split(",").map((x) => x.trim()).filter(Boolean);
+      const res = await api("/api/scan/start", "POST", {
+        roots: state.roots,
+        exclude_dirs: state.excludes,
+        profile: state.profile,
+        custom_exts: customExts,
+        min_size_bytes: Number($("minSizeSelect").value || 1),
+        full_sha256: $("chkFullSha").checked,
+        preferred_keep_root: $("prefKeepInput").value.trim(),
+      });
+      if (!res.ok) toast(res.error || "Failed to start scan.", true);
+      else pollStatus();
+    };
+
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        document.querySelectorAll(".tab-pane").forEach((p) => p.classList.toggle("active", p.id === `pane-${btn.dataset.tab}`));
+      };
+    });
+
+    $("searchGroups").oninput = () => renderGroups();
+
+    $("groupsContainer").onclick = async (e) => {
+      const keepBtn = e.target.closest("[data-keep-gid]");
+      if (keepBtn) {
+        const gid = keepBtn.getAttribute("data-keep-gid");
+        const path = keepBtn.getAttribute("data-keep-path");
+        const res = await api("/api/group/keep", "POST", { group_id: gid, path });
+        if (res.ok) { await fetchResults(); state.preview = null; $("btnExecuteAction").disabled = true; }
+        return;
+      }
+      const openBtn = e.target.closest("[data-open-path]");
+      if (openBtn) {
+        await api("/api/open-explorer", "POST", { path: openBtn.getAttribute("data-open-path") });
+        return;
+      }
+      const copyBtn = e.target.closest("[data-copy-hash]");
+      if (copyBtn && navigator.clipboard) {
+        await navigator.clipboard.writeText(copyBtn.getAttribute("data-copy-hash"));
+        toast("Full hash copied to clipboard.");
+      }
+    };
+
+    $("zeroContainer").onclick = async (e) => {
+      const openBtn = e.target.closest("[data-open-path]");
+      if (openBtn) await api("/api/open-explorer", "POST", { path: openBtn.getAttribute("data-open-path") });
+    };
+
+    $("btnAutoLatest").onclick = async () => {
+      const res = await api("/api/group/auto-latest", "POST", { preferred_root: $("prefKeepInput").value.trim() });
+      if (res.ok) { await fetchResults(); toast("Selected latest file as KEEP across all groups."); }
+    };
+
+    document.querySelectorAll(".mode-card").forEach((card) => {
+      card.onclick = () => {
+        state.actionMode = card.dataset.mode;
+        document.querySelectorAll(".mode-card").forEach((c) => c.classList.toggle("active", c === card));
+        $("targetDirWrap").style.display = state.actionMode === "delete_verified" ? "none" : "flex";
+        $("sortLayoutSelect").style.display = state.actionMode === "sort_latest" ? "block" : "none";
+        state.preview = null;
+        $("btnExecuteAction").disabled = true;
+      };
+    });
+
+    $("btnDryRun").onclick = async () => {
+      const target = $("actionTargetInput").value.trim();
+      if (state.actionMode !== "delete_verified" && !target) {
+        toast("Pick a destination folder first.", true);
+        return;
+      }
+      const res = await api("/api/action/preview", "POST", {
+        mode: state.actionMode,
+        target_dir: target,
+        sort_layout: $("sortLayoutSelect").value,
+      });
+      if (res.ok) renderPreview(res.preview);
+    };
+
+    $("btnExecuteAction").onclick = () => {
+      if (!state.preview) return;
+      const modeLabel = {
+        quarantine: "Reversible Quarantine",
+        sort_latest: "Atomic SHA-256 Sort Latest-Only",
+        delete_verified: "VERIFIED PERMANENT DELETE",
+      }[state.actionMode];
+      $("modalTitle").textContent = `Confirm: ${modeLabel}`;
+      $("modalBody").textContent =
+        `About to process ${state.preview.op_count.toLocaleString()} file(s) totaling ${state.preview.total_human}. ` +
+        `Every operation re-verifies SHA-256 before modifying any source file. Continue?`;
+      $("confirmModal").classList.add("open");
+    };
+
+    $("btnModalCancel").onclick = () => $("confirmModal").classList.remove("open");
+    $("btnModalConfirm").onclick = async () => {
+      $("confirmModal").classList.remove("open");
+      const res = await api("/api/action/execute", "POST", {
+        mode: state.actionMode,
+        target_dir: $("actionTargetInput").value.trim(),
+        sort_layout: $("sortLayoutSelect").value,
+        only_if_newer: true,
+      });
+      if (!res.ok) toast(res.error || "Execution failed to start.", true);
+      else pollStatus();
+    };
+
+    $("btnRestoreLast").onclick = async () => {
+      if (!state.lastQuarantineManifest) return;
+      const res = await api("/api/quarantine/restore", "POST", { manifest_path: state.lastQuarantineManifest });
+      if (res.ok) {
+        toast(`Restored ${res.result.restored_count} files from quarantine!`);
+        $("btnRestoreLast").style.display = "none";
+      } else {
+        toast(res.error || "Restore failed.", true);
+      }
+    };
+
+    $("btnExportJson").onclick = async () => {
+      const res = await api("/api/export", "POST", { format: "json" });
+      if (res.ok) toast(`Saved JSON: ${res.path}`);
+      else toast(res.error || "Export failed", true);
+    };
+    $("btnExportCsv").onclick = async () => {
+      const res = await api("/api/export", "POST", { format: "csv" });
+      if (res.ok) toast(`Saved CSV: ${res.path}`);
+      else toast(res.error || "Export failed", true);
+    };
+    $("btnRefreshDrives").onclick = () => pollStatus();
+
+    // Init
+    renderChips();
+    pollStatus();
+    state.pollTimer = setInterval(pollStatus, 800);
+  </script>
+</body>
+</html>
