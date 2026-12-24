@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import multiprocessing
 import sys
 import time
 import webbrowser
@@ -168,6 +169,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
+    multiprocessing.freeze_support()
     parser = build_parser()
     args = parser.parse_args()
 

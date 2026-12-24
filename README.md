@@ -54,6 +54,33 @@ pip install -r requirements.txt
 python app.py
 ```
 
+### 3. Install from Python Wheel or Standalone Windows EXE
+Pre-built **Windows Standalone `.exe`** (`HMS-File-Forge.exe`) and **Python Wheel** (`hms_file_forge-1.2.0-py3-none-any.whl`) binaries are attached to [GitHub Releases](https://github.com/bizmarke75/hms-file-forge/releases):
+
+```powershell
+# Install the wheel (adds `hms-file-forge` CLI and `hms-file-forge-gui` launcher)
+pip install hms_file_forge-1.2.0-py3-none-any.whl
+hms-file-forge --selftest
+hms-file-forge
+
+# Or install with optional native PyWebView window support:
+pip install "hms_file_forge-1.2.0-py3-none-any.whl[gui]"
+```
+
+### 4. Self-Build Standalone EXE & Python Wheel
+Build both artifacts locally on Windows in one step (requires `pip install ".[build]"` or `build` + `pyinstaller`):
+
+```powershell
+# Build + verify BOTH wheel (.whl) and standalone Windows executable (dist\HMS-File-Forge.exe)
+build_windows.bat
+
+# Optional: build a console-attached EXE for CLI output
+build_windows.bat --console
+
+# Build only the Python wheel + sdist into dist\
+build_wheel.bat
+```
+
 ### CLI & Headless Scan Options
 ```powershell
 # Desktop / Browser GUI
@@ -125,9 +152,14 @@ hms-file-forge/
 │   ├── scanner.py         # Parallel 3-stage engine, folder dupes, version families, hardlink/symlink safety, --selftest
 │   └── organizer.py       # Atomic quarantine, Recycle Bin, restore, verified delete, empty dir pruner, zero-byte cleanup, --selftest
 ├── ui/
+│   ├── __init__.py        # UI assets package marker for wheel builds
 │   └── index.html         # Dark tactical studio GUI (HTML5 / CSS3 / vanilla ES6+)
 ├── server_bridge.py       # Local 127.0.0.1 HTTP/JSON API, CSRF/Origin lock, media preview, snapshots, settings, --selftest
 ├── app.py                 # PyWebView / browser launcher, headless CLI scanner, full --selftest runner
+├── pyproject.toml         # PEP 517/518 Python wheel packaging (`hms-file-forge` / `hms-file-forge-gui`)
+├── hms_file_forge.spec    # Reproducible PyInstaller spec for single-file Windows EXE
+├── build_windows.bat      # One-click self-build script for standalone Windows EXE + wheel
+├── build_wheel.bat        # One-click self-build script for Python wheel + sdist
 ├── launch.bat             # Double-click Windows launcher
 ├── requirements.txt       # Optional pywebview dependency
 ├── .gitignore

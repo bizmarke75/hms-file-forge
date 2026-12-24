@@ -64,11 +64,37 @@ from core.scanner import (
 logger = logging.getLogger("hms_file_forge.bridge")
 
 APP_DIR = Path(__file__).resolve().parent
-UI_HTML = APP_DIR / "ui" / "index.html"
-REPORTS_DIR = APP_DIR / "reports"
 DEFAULT_SETTINGS_PATH = DEFAULT_DATA_DIR / "settings.json"
 DEFAULT_SNAPSHOT_PATH = DEFAULT_DATA_DIR / "last_scan.json.gz"
 DRIVE_CACHE_TTL_SEC = 20.0
+
+
+def _resolve_ui_html() -> Path:
+    """Locate ui/index.html across source checkout, installed wheel, and PyInstaller bundle."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidate = Path(meipass) / "ui" / "index.html"
+        if candidate.exists():
+            return candidate
+    return APP_DIR / "ui" / "index.html"
+
+
+def _resolve_reports_dir() -> Path:
+    """Resolve a writable reports directory for source checkout, installed wheel, or standalone EXE."""
+    if getattr(sys, "frozen", False):
+        exe_reports = Path(sys.executable).resolve().parent / "reports"
+        try:
+            exe_reports.mkdir(parents=True, exist_ok=True)
+            return exe_reports
+        except OSError:
+            return DEFAULT_DATA_DIR / "reports"
+    if "site-packages" in str(APP_DIR).lower():
+        return DEFAULT_DATA_DIR / "reports"
+    return APP_DIR / "reports"
+
+
+UI_HTML = _resolve_ui_html()
+REPORTS_DIR = _resolve_reports_dir()
 
 PREVIEW_MIME_BY_EXT: Dict[str, str] = {
     ".wav": "audio/wav",

@@ -1,0 +1,64 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hms-file-forge"
+dynamic = ["version"]
+description = "Studio-grade 3-stage SHA-256 duplicate finder, reversible quarantine cleaner, and latest-only vault organizer for Windows."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [
+    { name = "Charles Pinkerton (bizmarke)" },
+]
+keywords = [
+    "duplicate-finder",
+    "sha256",
+    "deduplication",
+    "file-organizer",
+    "quarantine",
+    "windows",
+    "pywebview",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: System :: Filesystems",
+    "Topic :: Utilities",
+]
+dependencies = []
+
+[project.optional-dependencies]
+gui = ["pywebview>=5.0"]
+build = ["build>=1.2", "pyinstaller>=6.0"]
+
+[project.urls]
+Homepage = "https://github.com/bizmarke75/hms-file-forge"
+Repository = "https://github.com/bizmarke75/hms-file-forge"
+Issues = "https://github.com/bizmarke75/hms-file-forge/issues"
+
+[project.scripts]
+hms-file-forge = "app:main"
+
+[project.gui-scripts]
+hms-file-forge-gui = "app:main"
+
+[tool.setuptools]
+py-modules = ["app", "server_bridge"]
+packages = ["core", "ui"]
+include-package-data = true
+
+[tool.setuptools.dynamic]
+version = { attr = "core.__version__" }
+
+[tool.setuptools.package-data]
+ui = ["index.html"]
