@@ -1,0 +1,111 @@
+name: Build, Test & Release (Windows)
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Test, Wheel & Standalone EXE (Windows)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install build & GUI dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip setuptools build pyinstaller pywebview
+
+      - name: Run full isolated self-test suite
+        shell: pwsh
+        run: |
+          python app.py --selftest
+
+      - name: Build Python wheel and sdist
+        shell: pwsh
+        run: |
+          python -m build --no-isolation
+
+      - name: Verify installed wheel in isolated venv
+        shell: pwsh
+        run: |
+          python -c @'
+          import glob, subprocess, sys, tempfile
+          from pathlib import Path
+          whl = str(Path(glob.glob('dist/*.whl')[0]).resolve())
+          with tempfile.TemporaryDirectory() as td:
+              vdir = Path(td) / 'venv'
+              subprocess.run([sys.executable, '-m', 'venv', str(vdir)], check=True)
+              subprocess.run([str(vdir / 'Scripts' / 'pip.exe'), 'install', '--no-deps', '--no-index', whl], check=True)
+              subprocess.run([str(vdir / 'Scripts' / 'hms-file-forge.exe'), '--selftest'], cwd=td, check=True)
+          print('WHEEL VENV VERIFICATION PASSED')
+          '@
+
+      - name: Build standalone Windows executable (PyInstaller)
+        shell: pwsh
+        run: |
+          python -m PyInstaller --clean --noconfirm hms_file_forge.spec
+
+      - name: Verify standalone EXE (--selftest and headless --scan)
+        shell: pwsh
+        run: |
+          python -c @'
+          import json, os, subprocess, tempfile
+          from pathlib import Path
+          exe = str(Path('dist/HMS-File-Forge.exe').resolve())
+          with tempfile.TemporaryDirectory() as td:
+              p = Path(td)
+              r1 = subprocess.run([exe, '--selftest'], cwd=td)
+              assert r1.returncode == 0, f'EXE --selftest failed: {r1.returncode}'
+              payload = b'CI_VERIFY_' + os.urandom(1024)
+              (p / 'a.wav').write_bytes(payload)
+              (p / 'b.wav').write_bytes(payload)
+              out = p / 'report.json'
+              r2 = subprocess.run([exe, '--scan', str(p), '--profile', 'audio', '--no-cache', '--export', 'json', '--out', str(out)], cwd=td)
+              assert r2.returncode == 0, f'EXE --scan failed: {r2.returncode}'
+              rep = json.loads(out.read_text(encoding='utf-8'))
+              assert rep['summary']['duplicate_groups'] == 1
+          print('STANDALONE EXE VERIFICATION PASSED')
+          '@
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hms-file-forge-windows-dist
+          path: |
+            dist/HMS-File-Forge.exe
+            dist/*.whl
+            dist/*.tar.gz
+          if-no-files-found: error
+
+      - name: Publish assets to GitHub Release on tag push
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "HMS File Forge $tag" --generate-notes
+          }
+          $whl = (Get-ChildItem dist\*.whl | Select-Object -First 1).FullName
+          $sdist = (Get-ChildItem dist\*.tar.gz | Select-Object -First 1).FullName
+          gh release upload $tag "dist\HMS-File-Forge.exe" "$whl" "$sdist" --clobber
